@@ -1,0 +1,590 @@
+# GeoForge
+
+> 跨平台 GIS 数据处理引擎与后端服务
+
+**项目状态：重构规划阶段。** 当前仓库尚未迁移代码，本文描述的是目标形态、技术选型与实施约定；标注“规划”的能力将在后续阶段逐步落地。
+
+GeoForge 源自 [ZcGisWorker](../ZcGisWorker) 的能力沉淀，目标是把“地形/影像下载、拼接、裁剪、构网、DNM/MESH/BRD 导出”从 Windows 桌面壳中剥离出来，形成可被其他产品集成、也可独立运行的核心引擎。
+
+---
+
+## 1. 项目定位
+
+GeoForge 不只是一个桌面工具，而是一套分层的能力：
+
+| 形态 | 产物 | 典型用途 |
+| --- | --- | --- |
+| 核心库 | `geoforge_core` / `geoforge_sdk` | 被 Qt、C++ 产品、其他语言通过 C ABI 集成 |
+| 独立模块 | `geoforge_tin` / `geoforge_qmesh` | 被第三方项目单独链接，不依赖 GDAL/PROJ 等外部库 |
+| 命令行 | `geoforge.exe` | 无界面批处理、自动化调度、CI 验证 |
+| 后端服务 | `geoforge-service` | 浏览器前端、多人协同、远程计算 |
+| 前端展示 | Web（CesiumJS）/ Qt | 区域圈选、任务配置、结果预览 |
+| 扩展 | `IImageryAnalyzer` | 后续地物智能识别、变化检测 |
+
+### 设计目标
+
+- **内核无 UI**：不依赖 CEF、MFC、Qt、Win32 窗口与消息循环。
+- **一份业务逻辑**：库、CLI、服务、Web、Qt 共用同一个 `geoforge_core`。
+- **可嵌入**：以静态库、动态库、C ABI、CLI 四种方式被集成。
+- **模块化**：构网内核 `geoforge_tin` 与 MESH 编解码 `geoforge_qmesh` 只依赖 C++17 标准库，可脱离 GeoForge 单独引用（见 §5.6）。
+- **可跨平台**：Windows 优先，Linux/macOS 逐步覆盖；平台差异收敛到适配层。
+- **可验证**：以旧项目输出为基线，建立语义级兼容测试。
+- **可扩展**：AI 识别作为独立服务/接口接入，不污染核心管线。
+
+### 非目标
+
+- 不做安装器、账号体系、计费、自动更新等产品化配套。
+- 不把 GDAL、构网、AI 推理等重计算放进浏览器。
+- 不让核心库依赖 CEF 或任何具体前端。
+- 不追求与旧实现“字节级完全相同”，以几何/语义一致为准。
+
+---
+
+## 2. 能力范围
+
+| 能力 | 说明 | 状态 |
+| --- | --- | --- |
+| 地形瓦片下载 | Cesium quantized-mesh 等地形源 | 规划 |
+| 影像瓦片下载 | 天地图、谷歌、高德、ArcGIS、自有图层 | 规划 |
+| 影像拼接 | 按区域拼接、裁切、输出 JPEG/GeoTIFF | 规划 |
+| DNM 导出 | 数模写出、网格切分 | 规划（Windows 可复用 Eicad 适配） |
+| MESH 构网 | 三角网重建、地形网格导出（引擎见 §5） | 规划 |
+| 三维地形建模 | 半边拓扑 + 增量/约束 Delaunay、质量优化、LOD 简化 | 规划 |
+| BRD 导出 | 建筑/水系轮廓读写 | 规划 |
+| 区域与量算 | 矩形、多边形、KML/KMZ、JSON 区域 | 规划 |
+| 坐标与高程 | WGS84/UTM/CGCS2000/北京54/西安80/越南2000，EGM2008 | 规划 |
+| 缓存与网络 | 代理、重试、线程数、任务缓存 | 规划 |
+| 任务系统 | 提交、取消、进度、日志、产物 | 规划 |
+| 地物识别 | 建筑/水体分割、矢量化、人工复核 | 远期 |
+
+---
+
+## 3. 技术栈
+
+### 核心与后端
+
+| 类别 | 选型 | 状态 | 用途 |
+| --- | --- | --- | --- |
+| 语言 | C++17 | 采用 | 内核与适配层 |
+| 构建 | CMake ≥ 3.21 + CMake Presets | 采用 | 跨平台构建、多 target |
+| 编译器 | MSVC / Clang / GCC | 采用 | Windows 优先，逐步覆盖 Linux/macOS |
+| 栅格与矢量 | GDAL 3.7+ | 采用 | 影像读取、拼接、裁剪、矢量化 |
+| 投影 | PROJ | 采用 | 坐标系转换、UTM/地方坐标系 |
+| 高程 | GeographicLib + EGM2008 | 采用 | 大地高 → 正常高 |
+| 几何 | Clipper2 | 规划（由 Clipper 1.x 升级） | 多边形求交、裁切、网格切分 |
+| 构网 | 内置 CDT（半边拓扑 + 增量 Delaunay），CGAL 仅作对照 | 规划 | 替代 Windows-only TinMesher |
+| 网络 | cpp-httplib + OpenSSL 3 | 采用 | HTTPS 瓦片下载、服务端 HTTP |
+| JSON | nlohmann/json | 采用 | 作业描述、配置、事件 |
+| 压缩 | zlib / minizip / zipper | 采用 | 资源包、缓存压缩 |
+| 并发 | 线程池 + 任务队列 | 规划 | 多任务、限流、取消 |
+| 日志 | 结构化日志接口 | 规划 | CLI/服务/宿主统一 |
+
+### 前端与扩展
+
+| 类别 | 选型 | 状态 | 用途 |
+| --- | --- | --- | --- |
+| Web 三维 | CesiumJS | 采用 | 地球、图层、区域绘制 |
+| Web UI | 轻量组件 + 原生 JS | 采用 | 任务配置与结果展示 |
+| 桌面壳 | Qt 6 + QtWebEngine（可选） | 规划 | 复用 Cesium 页面，替换 CEF |
+| 旧平台适配 | Eicad DnmFileIO / TinMesher | 可选，仅 Windows | DNM/MESH 过渡实现 |
+| AI 推理 | ONNX Runtime / TensorRT | 远期 | 分割、检测、矢量化 |
+
+> CEF 不再是内核依赖。桌面端如需展示 Web 页面，可由 QtWebEngine 或独立浏览器承载。
+
+---
+
+## 4. 架构
+
+```
+┌──────────────────────────── 前端层 ────────────────────────────┐
+│  Web（CesiumJS）        Qt（QML/Widgets 或 QtWebEngine）         │
+└───────────────┬───────────────────────────────┬────────────────┘
+                │ HTTP / SSE / C ABI            │ 直接链接 SDK
+┌───────────────▼───────────────┐   ┌───────────▼────────────────┐
+│ geoforge-service              │   │ geoforge_sdk               │
+│ 作业队列 / 进度 / 产物 / 鉴权  │   │ C++ Facade / C ABI(JSON)   │
+└───────────────┬───────────────┘   └───────────┬────────────────┘
+                └───────────────┬───────────────┘
+                     ┌──────────▼──────────────┐
+                     │ geoforge_core           │
+                     │ 投影 / 瓦片 / 几何       │
+                     │ 地形 / 影像 / 矢量       │
+                     │ 管线 / JobContext / 缓存 │
+                     └──────────┬──────────────┘
+                     ┌──────────▼──────────────┐
+                     │ adapters                │
+                     │ httplib / Eicad / CGAL  │
+                     │ 文件系统 / 日志 / 数据源 │
+                     └─────────────────────────┘
+```
+
+核心原则：
+
+- `core` 只依赖标准库与 GIS 基础库，不依赖任何 UI。
+- 构网与 MESH 编解码是独立模块：`geoforge_tin` / `geoforge_qmesh` 不被 `core` 反向依赖，可单独提供给外部项目（§5.6）。
+- 平台能力通过接口注入：`ITileFetcher`、`ITinMesher`、`IDnmWriter`、`IProgressSink`、`IImageryAnalyzer`。
+- 宿主负责把进度回调切换到自己的 UI 线程，核心不直接操作窗口。
+
+---
+
+## 5. 三维地形建模引擎（规划）
+
+> 目标：用纯 C++17 实现可移植的 TIN 构网引擎，替换 Windows-only 的 `EiTinMesher8.dll`，为 DNM 网格、MESH（quantized-mesh）与预览模型提供统一的几何来源。
+
+### 5.1 设计目标
+
+- **跨平台**：不依赖 Windows DLL、MFC/COM，Windows/Linux/macOS 共用一份实现。
+- **模块化**：构网内核与 MESH 编解码拆为 `geoforge_tin` / `geoforge_qmesh` 独立 target，第三方可只链接所需模块。
+- **鲁棒**：精确谓词 + 局部坐标归一化，退化输入不崩溃、不产生自交三角形。
+- **确定性**：固定插入顺序、无共享状态，同一输入在同一版本下拓扑完全一致。
+- **可裁剪**：支持任意多边形区域、孔洞、断裂线（水系、道路、陡坎）。
+- **可替换**：构网能力经 `ITinMesher` 注入，内置实现为主，Eicad/CGAL 只作适配器。
+- **可取消**：构网与编码阶段检查取消标志，取消后不留下半成品产物。
+
+### 5.2 数据模型：半边（half-edge）
+
+地形 TIN 是平面域上的 2-manifold（2.5D：平面拓扑 + 高程属性）。半边结构提供 O(1) 邻接与局部拓扑修改，适合增量插入、边翻转、约束边恢复与裁剪。
+
+| 实体 | 关键字段 | 说明 |
+| --- | --- | --- |
+| `Vertex` | `x/y`（局部投影坐标）、`z`、`flags` | 高程、边界点/约束点标记 |
+| `HalfEdge` | `origin`、`twin`、`next`、`prev`、`face`、`constrained` | 每条有向边一个；边界半边的 `face` 为无效值 |
+| `Face` | `halfEdge`、`normal`、`area` | 三角形面；外部面不进入结构 |
+
+每次拓扑操作后校验的不变式：
+
+- `twin(twin(e)) == e`，`next(prev(e)) == e == prev(next(e))`；
+- 绕面环与绕点环均为闭合环，边界点仅有一个边界半边；
+- 欧拉特征：闭合网格 `V - E + F = 2`；带单外边界的开网格 `V - E + F = 1`；每增加一个孔洞再 `-1`；
+- 约束边禁止翻转，边界半边禁止收缩。
+
+核心操作：
+
+| 操作 | 用途 |
+| --- | --- |
+| `insertVertex` | 增量插入，把所在面一分为三 |
+| `flipEdge` | Lawson 合法化；仅对凸四边形且非约束边生效 |
+| `splitEdge` | 约束边加密、断裂线插入 |
+| `collapseEdge` | 网格简化与冗余点去除 |
+| `traceBoundary` | 提取区域外轮廓与孔洞环，用于裁剪与闭合校核 |
+
+存储使用索引数组（arena）与 32 位索引，避免指针跳转与内存碎片，便于序列化、复制和并行预处理。
+
+### 5.3 Delaunay 构网
+
+**先在投影平面构网，再赋高程**：按作业的 `crs` / `centralMeridian` 把区域投影到以区域中心为原点的局部平面（单位米），抑制大坐标相减的精度损失；高程由地形瓦片/DEM 双线性采样后写回顶点。
+
+流程：
+
+1. **采样**：按目标格网间距从 quantized-mesh / GeoTIFF 取高程点；
+2. **边界与断裂线**：区域外环、孔洞环、水系/道路中心线按 `maxEdgeMeters` 加密为约束边；
+3. **初始三角化**：超级三角形包住全部点；
+4. **增量插入**：Bowyer-Watson 空腔重连 + Lawson 局部翻转；
+5. **约束恢复**：按线段做边恢复（剔除冲突边、空腔重三角化），约束边打标后不再翻转；
+6. **裁剪与孔洞**：按边界环裁掉域外三角形，孔洞保持空腔；
+7. **属性与优化**：写入高程、计算法线与面积，按需做质量优化与简化。
+
+鲁棒性策略：
+
+- 自适应精确谓词（`orient2d`、`incircle`），近似值不可判定时升级为精确计算；
+- 坐标归一化到局部原点，并设毫米级最小间距；
+- 共圆/共线点用符号扰动消除歧义，近重合点做 snap rounding 并记录合并日志。
+
+**CGAL 的定位**：仅用于测试对照与可选适配器（`adapters/mesher_cgal`），验证 Delaunay 合法性；默认构建不引入 CGAL（体量大、许可需确认）。`Delaunator` 只适合无约束快速三角化，约束与孔洞场景仍走内置 CDT。
+
+### 5.4 构网管线
+
+```
+区域 / 孔洞 / 断裂线
+  → 瓦片调度与高程采样
+  → 边界加密
+  → 增量 CDT（半边）
+  → 拓扑与质量校验（欧拉特征、最小角、面积、自交）
+  → LOD 简化（边收缩 + 高程误差度量）
+  → quantized-mesh 编码（量化、zigzag、包围球/遮挡点）
+  → 产物：.mesh / DNM 网格 / OBJ·glTF 预览
+```
+
+质量参数：`minAngleDeg`（默认 15°）、`maxEdgeMeters`、`maxErrorMeters`（相对源高程的最大允许偏差）。不满足时先加密边界，再做翻转与边分裂；仍不满足则记录告警，不静默降级。
+
+### 5.5 对外契约
+
+作业层复用现有 `ExportMesh` / `CutMesh`，追加可选 `mesh` 参数（向后兼容，缺省值即当前行为）。该字段在 Phase 0 的 `docs/job.schema.json` 中尚未收录，待构网实现落地时按本节定义同步扩展 schema：
+
+```json
+{
+  "type": "ExportMesh",
+  "output": "workspace/job-001/output.mesh",
+  "region": [[116.10, 39.90], [116.50, 39.90], [116.50, 40.20], [116.10, 40.20]],
+  "demLevel": 14,
+  "mesh": {
+    "maxErrorMeters": 0.5,
+    "minAngleDeg": 15,
+    "maxEdgeMeters": 30,
+    "keepBreaklines": true,
+    "quantizeBits": 15
+  }
+}
+```
+
+SDK 层通过 `ITinMesher` 注入，返回 `MeshResult`：
+
+| 字段 | 含义 |
+| --- | --- |
+| `vertices` | 局部投影坐标 + 经纬度 + 高程 |
+| `indices` | 三角形索引 |
+| `topology` | 顶点/边/面计数、欧拉特征、边界环数、约束边数 |
+| `quality` | 最小角、最大边长、最大高程误差 |
+
+实现只能经 `adapters/` 注册：`core` 内置实现、`mesher_cgal`（对照）、`mesher_eicad`（Windows 过渡）。
+
+独立引用时不经过作业层，直接调用 `geoforge::tin` / `geoforge::qmesh` 的 API（非 C++ 宿主走 `geoforge_tin_capi`），输入输出契约见 §5.6。
+
+### 5.6 模块与 target 划分
+
+构网引擎不是 `geoforge_core` 的内部细节，而是拆成可独立引用的 CMake target：
+
+| 目标 | 内容 | 依赖 | 公共头 |
+| --- | --- | --- | --- |
+| `geoforge_tin` | 精确谓词、半边拓扑、增量/约束 Delaunay、质量优化、简化 | C++17 标准库 | `include/geoforge/tin/` |
+| `geoforge_qmesh` | quantized-mesh 编解码（量化、zigzag、包围球、遮挡点） | C++17 标准库 | `include/geoforge/qmesh/` |
+| `geoforge_terrain` | 高程采样、构网管线、LOD 调度 | 上述两者 + `core/tile`、`core/projection`（私有） | 不单独对外 |
+| `geoforge_tin_capi` | `geoforge_tin` 的 C ABI | `geoforge_tin` | `sdk/capi/geoforge_tin_c.h` |
+| `geoforge_core` | 集成全部模块 | 私有链接以上目标 | `sdk/include/geoforge/` |
+
+依赖方向单向：`core → 独立模块`，不允许反向。`geoforge_tin` / `geoforge_qmesh` 内不得出现 `JobContext`、文件路径、网络、GDAL/PROJ 类型；高程来源经 `IElevationSource` 注入，默认实现位于 `geoforge_terrain`。
+
+对外引用方式：
+
+| 场景 | 做法 |
+| --- | --- |
+| 源码内嵌 | `add_subdirectory(third_party/GeoForge)`，`target_link_libraries(app PRIVATE geoforge::tin)` |
+| 安装后引用 | `find_package(geoforge COMPONENTS tin REQUIRED)`，链接 `geoforge::tin` |
+| 非 C++ 宿主 | 链接 `geoforge_tin_capi`，以数组/JSON 传参与取回结果 |
+| 只构建独立模块 | `cmake -DGEOFORGE_STANDALONE_ONLY=ON`，跳过 GDAL/PROJ 等外部依赖 |
+
+接口边界只含两类数据：输入（局部坐标点集、约束边索引对、孔洞环、质量参数）与输出（顶点数组、索引数组、拓扑统计、质量统计）。
+
+构网适配器（`adapters/mesher_cgal` / `adapters/mesher_eicad`）实现同一 `ITinMesher` 接口，由宿主选择，不编入独立模块。
+
+### 5.7 测试与验收
+
+- **谓词**：与高精度参考随机对照，确保符号一致；
+- **拓扑**：随机点集 + 随机多边形区域，校验半边不变式与欧拉特征；
+- **Delaunay 性质**：空外接圆检查、最大最小角统计，与 CGAL 结果比对；
+- **兼容**：与旧项目 MESH 基线对比包围盒、顶点数、三角形数、面积、高程采样；
+- **确定性**：同输入重复运行，拓扑哈希一致；
+- **性能目标（规划）**：单线程 100 万顶点增量构网 ≤ 5 s，峰值内存 ≤ 200 MB。
+
+### 5.8 风险与对策
+
+| 风险 | 对策 |
+| --- | --- |
+| 浮点退化导致翻转失败或死循环 | 精确谓词 + 符号扰动 + 操作次数上限与降级路径 |
+| 与旧 TinMesher 的边界/孔洞行为差异 | 基线覆盖含孔洞与断裂线的区域，按语义对比验收 |
+| CGAL 许可与构建体积 | 仅测试与可选适配器，默认构建不引入 |
+| 大区域内存与 LOD 接缝 | 分块构网 + 共享边界约束点；瓦片边缘加密与裙边 |
+| quantized-mesh 规范细节 | 以 CesiumJS 实际加载为准，编解码双向单测 |
+
+---
+
+## 6. 规划目录结构
+
+```
+GeoForge/
+├─ CMakeLists.txt
+├─ CMakePresets.json
+├─ vcpkg.json              # 外部第三方依赖清单（manifest 模式）
+├─ cmake/
+│  ├─ Dependencies.cmake    # 依赖查找、版本下限与聚合报错
+│  └─ Packaging.cmake
+├─ core/
+│  ├─ projection/
+│  ├─ geometry/
+│  │  ├─ predicates/        # 精确谓词（编入 geoforge_tin）
+│  │  └─ halfedge/          # 半边拓扑（编入 geoforge_tin）
+│  ├─ tile/
+│  ├─ terrain/
+│  │  ├─ tin/               # target: geoforge_tin（独立可引用）
+│  │  │  ├─ include/geoforge/tin/   # 唯一对外头文件
+│  │  │  └─ src/
+│  │  └─ quantized_mesh/    # target: geoforge_qmesh（独立可引用）
+│  │     ├─ include/geoforge/qmesh/
+│  │     └─ src/
+│  ├─ imagery/
+│  ├─ vector/
+│  ├─ dnm/
+│  ├─ pipeline/
+│  └─ job/
+├─ adapters/
+│  ├─ http_httplib/
+│  ├─ mesher_cgal/
+│  ├─ mesher_eicad/        # 仅 Windows
+│  └─ dnm_eicad/           # 仅 Windows
+├─ sdk/
+│  ├─ include/geoforge/
+│  ├─ cpp/
+│  └─ capi/                 # 含 geoforge_tin_c.h
+├─ cli/
+├─ service/
+├─ frontend/
+│  ├─ web/
+│  └─ qt/
+├─ tests/
+│  ├─ unit/
+│  └─ compat/              # 与旧项目的语义对比
+├─ fixtures/               # 小型基线数据
+└─ docs/
+```
+
+---
+
+## 7. 构建（规划）
+
+> 以下命令在 CMake 工程落地后生效。
+
+### 环境要求
+
+- CMake ≥ 3.21
+- Visual Studio 2019/2022（Windows），或 Clang/GCC（Linux/macOS）
+- vcpkg（manifest 模式），并设置 `VCPKG_ROOT` 环境变量
+- GDAL、PROJ、GeographicLib、Clipper2、OpenSSL、zlib、cpp-httplib、nlohmann/json 由 vcpkg 安装，详见 `docs/dependencies.md`
+- 可选：Qt 6、CesiumJS 前端资源、Eicad SDK（仅 Windows）
+
+### 构建命令
+
+```bash
+cmake -S . -B build -G "Visual Studio 16 2019" -A x64
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+推荐使用 `CMakePresets.json`：
+
+```bash
+cmake --preset vs2019-x64
+cmake --build --preset release
+```
+
+### 构建选项
+
+| 选项 | 默认 | 说明 |
+| --- | --- | --- |
+| `GEOFORGE_BUILD_CLI` | ON | 构建命令行程序 |
+| `GEOFORGE_BUILD_SERVICE` | ON | 构建 HTTP 后端 |
+| `GEOFORGE_BUILD_TESTS` | ON | 单元测试与 CTest |
+| `GEOFORGE_WITH_EICAD` | OFF | 启用 Windows Eicad 适配 |
+| `GEOFORGE_WITH_CGAL` | OFF | 启用 CGAL 构网对照实现（见 §5.3） |
+| `GEOFORGE_STANDALONE_ONLY` | OFF | 只构建 `geoforge_tin` / `geoforge_qmesh`，不解析外部依赖 |
+| `GEOFORGE_BUILD_WEB` | OFF | 打包 Web 前端资源 |
+| `GEOFORGE_BUILD_QT` | OFF | 构建 Qt 壳 |
+
+---
+
+## 8. 作业契约
+
+所有入口（库、CLI、服务）共用同一份作业描述：
+
+```json
+{
+  "type": "ExportDnm",
+  "output": "workspace/job-001/output.dnm",
+  "region": [
+    [116.10, 39.90],
+    [116.50, 39.90],
+    [116.50, 40.20],
+    [116.10, 40.20]
+  ],
+  "crs": "CGCS2000",
+  "centralMeridian": 117,
+  "demLevel": 15,
+  "imageLevel": 17,
+  "threads": 4,
+  "useCache": true
+}
+```
+
+作业类型：
+
+| 类型 | 说明 |
+| --- | --- |
+| `ExportDnm` | 下载地形/影像并输出 DNM |
+| `ExportMesh` | 下载地形瓦片并导出 MESH |
+| `ExportImage` | 下载并拼接影像 |
+| `DownloadBrd` | 下载建筑/水系矢量 |
+| `CutMesh` | MESH 网格切分 |
+| `CutImage` | 影像裁切 |
+
+统一返回：
+
+```json
+{
+  "code": "Ok",
+  "message": "",
+  "artifacts": ["workspace/job-001/output.dnm"]
+}
+```
+
+错误使用稳定错误码，不通过弹窗或退出进程表达。
+
+---
+
+## 9. 命令行
+
+```bash
+geoforge --job job.json
+geoforge --job job.json --progress-json
+geoforge --capabilities
+```
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 成功 |
+| 1 | 参数错误 |
+| 2 | 网络失败 |
+| 3 | 数据/格式错误 |
+| 4 | 已取消 |
+| 5 | 内部错误 |
+
+---
+
+## 10. HTTP 接口（规划）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/jobs` | 提交作业，返回 `jobId` |
+| `GET` | `/api/v1/jobs/{id}` | 查询状态与结果 |
+| `GET` | `/api/v1/jobs/{id}/events` | SSE 进度事件 |
+| `POST` | `/api/v1/jobs/{id}/cancel` | 取消作业 |
+| `GET` | `/api/v1/jobs/{id}/artifacts` | 获取产物 |
+| `GET` | `/api/v1/capabilities` | 能力、坐标系、图层清单 |
+
+本地模式只监听 `127.0.0.1`，并要求启动令牌；远程模式再增加鉴权、配额与工作区隔离。
+
+---
+
+## 11. 与 ZcGisWorker 的关系
+
+GeoForge 以 [ZcGisWorker](../ZcGisWorker) 作为行为基线，但**不作为运行时依赖**。
+
+迁移原则：
+
+1. 旧项目打 tag `legacy-baseline`，保持可构建、可运行。
+2. 用旧程序的 `--mode` / `--path` 生成小范围基线数据（DNM/MESH/JPG/BRD）。
+3. 新项目按“纯算法 → 管线 → 平台适配 → 外壳”的顺序迁移。
+4. 使用语义对比验收：包围盒、顶点数、面积、实体数量、像素差等。
+5. 全部兼容测试通过后，旧项目归档，不再双份维护。
+
+详细的迁移说明见 `docs/migration.md`（规划）。
+
+---
+
+## 12. 测试与验收
+
+| 层级 | 内容 |
+| --- | --- |
+| 单元测试 | 投影、瓦片编号、几何裁剪、BRD 往返、quantized-mesh 解析 |
+| 构网属性测试 | 精确谓词、半边不变量、Delaunay 合法性（与 CGAL 对照） |
+| 集成测试 | 小区域下载 → 拼接 → 导出全流程 |
+| 兼容测试 | 与旧项目基线做语义对比 |
+| 服务测试 | 作业提交、进度订阅、取消、产物下载 |
+| 前端回归 | 区域绘制、任务配置、结果预览 |
+
+测试数据放在 `fixtures/`，大文件不入库，记录来源与哈希。
+
+---
+
+## 13. 设计约束
+
+- 核心库不得包含 `HWND`、`CefRefPtr`、`QWidget`、`AfxMessageBox`、`MessageBoxA`。
+- 禁止全局任务状态；每次作业使用独立 `JobContext`。
+- 进度、日志、取消通过接口回调，不通过进程消息或 UI 事件。
+- 资源路径（`proj.db`、EGM2008、缓存目录）必须由 `RuntimeConfig` 注入。
+- 数据源地址、令牌、代理配置不得硬编码。
+- 公共头文件不得暴露 GDAL、PROJ、CEF、Qt 类型；对外用 `std::` 类型或 C ABI。
+- 跨 DLL 边界优先使用 C ABI + JSON，避免 STL ABI 兼容问题。
+- 所有长任务支持取消，并在关键阶段检查取消标志。
+
+---
+
+## 14. 路线图
+
+### Phase 0：契约与基线
+
+- 固化作业 JSON、错误码、产物布局；
+- 采集旧项目基线数据；
+- 建立兼容测试框架。
+
+### Phase 1：纯算法内核
+
+- 抽取投影、几何、quantized-mesh、BRD、字符串/文件工具；
+- 实现自适应精确谓词与半边拓扑（`core/geometry`），作为构网底座；
+- 以独立 target `geoforge_tin` / `geoforge_qmesh` 交付构网与 MESH 编解码（§5.6），可直接被外部项目链接；
+- 建立 `geoforge_core` 与单元测试；
+- 去除全局状态与 UI 依赖。
+
+### Phase 2：管线与 CLI
+
+- 迁移下载、拼接、裁切、DNM 导出；
+- 实现增量 Delaunay / 约束 Delaunay 与 quantized-mesh 编码（§5），替换 TinMesher；
+- 实现 `geoforge` 命令行；
+- 与旧项目做语义对比。
+
+### Phase 3：服务化
+
+- 作业队列、进度 SSE、取消、产物管理；
+- 本地服务模式；
+- 远程部署与对象存储。
+
+### Phase 4：前端
+
+- Web 端复用 CesiumJS 页面，接入作业 API；
+- Qt 端优先采用 QtWebEngine 复用页面；
+- 完成旧的 CEF 壳替换。
+
+### Phase 5：AI 扩展
+
+- 定义 `IImageryAnalyzer` 接口；
+- 独立推理服务（ONNX Runtime/TensorRT）；
+- 识别结果矢量化、置信度标注、人工复核；
+- 与 BRD/GeoJSON 输出衔接。
+
+---
+
+## 15. 平台与依赖说明
+
+- **Windows**：功能完整，可临时复用 Eicad 的 DNM/MESH 能力。
+- **Linux/macOS**：下载、拼接、裁切、BRD、MESH 由内置 TIN 引擎（§5）直接支持；DNM 写出仍需可移植实现，或由 Windows Worker 承担。
+- **Eicad**：闭源、Windows-only，是跨平台的主要风险点。必须隔离在 `adapters/`，不得进入 `core`。
+- **CEF**：仅属于旧桌面壳，不在 GeoForge 核心依赖中。
+- **外部依赖**：统一由 `vcpkg.json`（manifest 模式）声明，`cmake/Dependencies.cmake` 负责查找与版本校验；不提供系统中已装库的隐式回退，详见 `docs/dependencies.md`。
+- **内部库**：Eicad/DNM 等 Windows-only 组件不进入依赖清单，仅在打开对应适配选项时链接。
+- **AI**：模型、推理运行时与 GPU 依赖作为独立服务管理，不进入核心库。
+
+---
+
+## 16. 命名规范
+
+| 对象 | 名称 |
+| --- | --- |
+| 仓库 | `GeoForge` |
+| C++ 命名空间 | `geoforge` |
+| 核心库 | `geoforge_core` |
+| 独立模块 | `geoforge_tin` / `geoforge_qmesh` |
+| SDK | `geoforge_sdk` / `geoforge_tin_capi` |
+| 命令行 | `geoforge` / `geoforge.exe` |
+| 后端服务 | `geoforge-service` |
+| CMake 包 | `geoforge::core` / `geoforge::tin` / `geoforge::qmesh` / `geoforge::terrain` |
+
+---
+
+## 17. 文档
+
+规划中的文档：
+
+- `docs/architecture.md`：分层与接口设计
+- `docs/job-schema.md`：作业 JSON Schema
+- `docs/migration.md`：从 ZcGisWorker 迁移
+- `docs/terrain-engine.md`：半边拓扑、Delaunay 构网与 MESH 编码细节
+- `docs/data-formats.md`：DNM/MESH/BRD 格式说明
+- `docs/deployment.md`：本地服务与远程部署

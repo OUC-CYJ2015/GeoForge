@@ -1,0 +1,126 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "vs2022-x64",
+      "displayName": "Visual Studio 2022 x64 (vcpkg)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/vs2022-x64",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed"
+      }
+    },
+    {
+      "name": "vs2019-x64",
+      "displayName": "Visual Studio 2019 x64 (vcpkg)",
+      "generator": "Visual Studio 16 2019",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/vs2019-x64",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed"
+      }
+    },
+    {
+      "name": "ninja-x64-windows",
+      "displayName": "Ninja Release x64-windows (vcpkg)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/ninja-x64-windows",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed"
+      }
+    },
+    {
+      "name": "ninja-x64-linux",
+      "displayName": "Ninja Release x64-linux (vcpkg)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/ninja-x64-linux",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VCPKG_TARGET_TRIPLET": "x64-linux",
+        "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed"
+      }
+    },
+    {
+      "name": "ninja-x64-osx",
+      "displayName": "Ninja Release x64-osx (vcpkg)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/ninja-x64-osx",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VCPKG_TARGET_TRIPLET": "x64-osx",
+        "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed"
+      }
+    },
+    {
+      "name": "ninja-x64-windows-cgal",
+      "displayName": "Ninja Release x64-windows + CGAL (规划构网)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/ninja-x64-windows-cgal",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed",
+        "VCPKG_MANIFEST_FEATURES": "mesher-cgal",
+        "GEOFORGE_WITH_CGAL": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "vs2022-x64-release",
+      "configurePreset": "vs2022-x64",
+      "configuration": "Release"
+    },
+    {
+      "name": "ninja-x64-windows",
+      "configurePreset": "ninja-x64-windows"
+    },
+    {
+      "name": "ninja-x64-linux",
+      "configurePreset": "ninja-x64-linux"
+    },
+    {
+      "name": "ninja-x64-osx",
+      "configurePreset": "ninja-x64-osx"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "vs2022-x64-release",
+      "configurePreset": "vs2022-x64",
+      "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "ninja-x64-windows",
+      "configurePreset": "ninja-x64-windows",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "ninja-x64-linux",
+      "configurePreset": "ninja-x64-linux",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "ninja-x64-osx",
+      "configurePreset": "ninja-x64-osx",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

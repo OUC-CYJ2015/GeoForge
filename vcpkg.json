@@ -1,0 +1,61 @@
+{
+  "name": "geoforge",
+  "version": "0.1.0",
+  "description": "跨平台 GIS 数据处理引擎与后端服务",
+  "builtin-baseline": "ff645ac59d2b06586b8ef4187cf66328da60c0fd",
+  "supports": "windows | linux | osx",
+  "dependencies": [
+    {
+      "name": "gdal",
+      "version>=": "3.7.0",
+      "default-features": false,
+      "features": ["jpeg", "png", "openjpeg", "openssl"]
+    },
+    {
+      "name": "proj",
+      "version>=": "9.2.0",
+      "default-features": false
+    },
+    {
+      "name": "geographiclib",
+      "version>=": "2.3"
+    },
+    {
+      "name": "clipper2",
+      "version>=": "1.4.0"
+    },
+    {
+      "name": "cpp-httplib",
+      "version>=": "0.27.0",
+      "default-features": false,
+      "features": ["openssl", "zlib"]
+    },
+    {
+      "name": "openssl",
+      "version>=": "3.0.8"
+    },
+    {
+      "name": "nlohmann-json",
+      "version>=": "3.11.3"
+    },
+    {
+      "name": "zlib",
+      "version>=": "1.3.1"
+    },
+    {
+      "name": "minizip",
+      "version>=": "1.3.1"
+    }
+  ],
+  "features": {
+    "mesher-cgal": {
+      "description": "CGAL Delaunay 构网（规划能力，重型依赖，默认关闭）",
+      "dependencies": [
+        {
+          "name": "cgal",
+          "version>=": "6.0.1"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "legacy": {
+    "exe": "F:\\DnnGisWorker\\x64\\Release\\DnnGisWorker.exe",
+    "requiredRuntimeFiles": [
+      "proj.db",
+      "egm2008-1.pgm",
+      "DnmFileIO2019.dll",
+      "EiTinMesher8.dll"
+    ],
+    "note": "旧程序为 CEF 桌面壳，--mode 仅预填界面参数，需人工点击“下载”完成采集；本清单不保存任何令牌。"
+  },
+  "cases": [
+    {
+      "id": "image-small",
+      "description": "小范围影像下载，天地图，imageLevel 16",
+      "mode": 2,
+      "input": null,
+      "captured": null
+    },
+    {
+      "id": "dnm-small",
+      "description": "小范围 DNM 导出，CGCS2000，demLevel 14 / imageLevel 16",
+      "mode": 0,
+      "input": null,
+      "captured": null
+    },
+    {
+      "id": "brd-small",
+      "description": "建筑轮廓 BRD，CGCS2000",
+      "mode": 1,
+      "input": null,
+      "captured": null
+    },
+    {
+      "id": "mesh-small",
+      "description": "小范围 MESH 导出；旧程序无 --mode 入口，使用界面“导出MESH”，--path 传输出目录",
+      "mode": -1,
+      "input": null,
+      "captured": null
+    }
+  ]
+}

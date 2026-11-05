@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://geoforge.invalid/schema/job.schema.json",
+  "title": "GeoForge 作业描述",
+  "description": "库、CLI、服务共用的作业契约，版本 1。字段语义见同目录 job-schema.md。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "output", "region"],
+  "properties": {
+    "version": {
+      "description": "契约版本，当前仅接受 1。",
+      "type": "integer",
+      "const": 1
+    },
+    "type": {
+      "description": "作业类型。",
+      "type": "string",
+      "enum": ["ExportDnm", "ExportMesh", "ExportImage", "DownloadBrd", "CutMesh", "CutImage"]
+    },
+    "output": {
+      "description": "主产物路径。相对路径相对作业工作区解析。",
+      "type": "string",
+      "minLength": 1
+    },
+    "input": {
+      "description": "输入产物路径，仅 CutMesh / CutImage 需要。",
+      "type": "string",
+      "minLength": 1
+    },
+    "region": {
+      "description": "区域环，WGS84 经纬度 [lon, lat]，至少 3 点，首尾闭合可省略。",
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": { "type": "number" }
+      }
+    },
+    "crs": {
+      "description": "目标投影坐标系，名称与旧项目 cs 字段一致。",
+      "type": "string",
+      "enum": ["WGS84UTM", "CGCS2000", "BEIJING1954", "XIAN1980", "VN2000"]
+    },
+    "centralMeridian": {
+      "description": "目标投影带中央经线经度。",
+      "type": "number",
+      "minimum": -180,
+      "maximum": 180
+    },
+    "demLevel": {
+      "description": "地形层级，默认 14。",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 23
+    },
+    "imageLevel": {
+      "description": "影像层级，默认 16。",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 22
+    },
+    "mapSource": {
+      "description": "影像数据源，默认 Tianditu。",
+      "type": "string",
+      "enum": ["Tianditu", "Google", "Gaode", "ArcGIS", "Custom"]
+    },
+    "terrainSource": {
+      "description": "地形数据源，默认 CesiumIon。",
+      "type": "string",
+      "enum": ["CesiumIon", "ArcGIS", "Custom"]
+    },
+    "featureType": {
+      "description": "矢量要素类型，仅 DownloadBrd 需要。",
+      "type": "string",
+      "enum": ["Building", "Water"]
+    },
+    "threads": {
+      "description": "并发线程数，默认 4。",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64
+    },
+    "useCache": {
+      "description": "是否使用瓦片缓存，默认 true。",
+      "type": "boolean"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "ExportDnm" } } },
+      "then": {
+        "required": ["crs", "centralMeridian", "demLevel", "imageLevel"]
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "ExportMesh" } } },
+      "then": { "required": ["demLevel"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "ExportImage" } } },
+      "then": { "required": ["imageLevel", "mapSource"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "DownloadBrd" } } },
+      "then": { "required": ["featureType"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "CutMesh" } } },
+      "then": { "required": ["input"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "CutImage" } } },
+      "then": { "required": ["input"] }
+    }
+  ]
+}

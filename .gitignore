@@ -1,0 +1,16 @@
+# 构建产物
+build/
+out/
+vcpkg_installed/
+
+# IDE
+.vs/
+.vscode/
+CMakeUserPresets.json
+*.user
+*.sln
+*.vcxproj*
+
+# 临时文件
+*.log
+.DS_Store
