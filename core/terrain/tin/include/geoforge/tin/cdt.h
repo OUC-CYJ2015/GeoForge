@@ -3,6 +3,7 @@
 #pragma once
 
 #include "geoforge/tin/half_edge_mesh.h"
+#include "geoforge/tin/quality_optimize.h"
 #include "geoforge/tin/types.h"
 
 #include <cstdint>
@@ -16,6 +17,7 @@ struct CdtResult {
     TopologyStats topology;
     QualityStats quality;
     ConstraintReport constraints;
+    OptimizeReport optimizeReport;
     std::vector<std::string> warnings;
     // vertexMap[i] = mesh vertex index of input point i; merged points map to the retained vertex,
     // points clipped away map to kInvalidIndex.

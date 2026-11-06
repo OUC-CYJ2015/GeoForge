@@ -7,6 +7,8 @@ add_library(geoforge_tin STATIC
   src/quality.cpp
   src/cdt_util.cpp
   src/segment_recovery.cpp
+  src/quality_optimize.cpp
+  src/simplify.cpp
   src/cdt.cpp)
 add_library(geoforge::tin ALIAS geoforge_tin)
 target_include_directories(geoforge_tin

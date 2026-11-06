@@ -1,6 +1,8 @@
 // Cesium terrain tile downloader abstraction.
 #pragma once
 
+#include "geoforge/core/thread_pool.h"
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -9,6 +11,14 @@
 #include <vector>
 
 namespace geoforge::terrain {
+
+// Result of a single tile fetch inside a batch.
+struct TileResult {
+    std::uint32_t level = 0;
+    std::uint32_t x = 0;
+    std::uint32_t y = 0;
+    std::optional<std::vector<std::uint8_t>> data;
+};
 
 // Tile fetcher interface — decouples download logic from pipeline.
 class ITileFetcher {
@@ -21,6 +31,14 @@ public:
     virtual std::optional<std::vector<std::uint8_t>> fetch(
         std::uint32_t level, std::uint32_t x, std::uint32_t y,
         const std::atomic<bool>* cancel = nullptr) = 0;
+
+    // Parallel batch fetch: every request in `requests` is dispatched to `pool`.
+    // Results are returned in the same order as `requests`.
+    // `requests` entries are (level, x, y) triples.
+    std::vector<TileResult> fetchBatch(
+        core::ThreadPool& pool,
+        const std::vector<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>>& requests,
+        const std::atomic<bool>* cancel = nullptr);
 };
 
 // Builds the Cesium ion terrain URL:

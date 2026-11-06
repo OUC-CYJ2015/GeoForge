@@ -203,7 +203,7 @@ int main()
         }
     }
 
-    // ---- 扩展段跳过，垃圾扩展失败 ----
+    // ---- 扩展段保留，垃圾扩展失败 ----
     {
         const Tile src = makeGridTile();
         std::vector<std::uint8_t> bytes;
@@ -218,8 +218,17 @@ int main()
         bytes.push_back(2);
         for (int i = 0; i < 4; ++i) bytes.push_back(0);
         Tile dst;
-        check(decode(bytes, dst, err), "decode skips extensions");
+        check(decode(bytes, dst, err), "decode retains extensions");
         check(tileEqual(src, dst), "tile with extensions round-trip 相等");
+        check(dst.extensions.size() == 2, "decode retains two extensions");
+        if (dst.extensions.size() == 2) {
+            check(dst.extensions[0].extensionId == 1 && dst.extensions[0].data.size() == 5,
+                  "extension 1 id/length");
+            check(dst.extensions[0].data[0] == 0xA0 && dst.extensions[0].data[4] == 0xA4,
+                  "extension 1 payload");
+            check(dst.extensions[1].extensionId == 2 && dst.extensions[1].data.empty(),
+                  "extension 2 empty payload");
+        }
 
         bytes.push_back(9);  // 不完整扩展头
         Tile dst2;

@@ -236,6 +236,12 @@ CdtResult triangulateConstrained(const CdtInput& input, const CdtOptions& option
     std::unordered_set<std::uint64_t> seen;
     seen.reserve(segments.size() * 2);
     for (const Segment& s : segments) {
+        if (options.cancelFlag && options.cancelFlag->load()) {
+            result.warnings.emplace_back("作业已取消");
+            result.mesh.clear();
+            break;
+        }
+
         const std::uint32_t a = result.vertexMap[s[0]];
         const std::uint32_t b = result.vertexMap[s[1]];
         if (a == kInvalidIndex || b == kInvalidIndex) {
@@ -357,6 +363,15 @@ CdtResult triangulateConstrained(const CdtInput& input, const CdtOptions& option
         if (!result.mesh.isAliveVertex(v) ||
             result.mesh.vertices()[v].outgoing == kInvalidIndex)
             v = kInvalidIndex;
+    }
+
+    if (options.enableQualityOptimize && result.mesh.faceCount() > 0) {
+        std::vector<std::string> optWarnings;
+        result.optimizeReport = optimizeMesh(
+            result.mesh, options.minAngleDeg, options.maxEdgeMeters,
+            options.maxOptimizePasses, options.maxSplitPoints, optWarnings);
+        for (const auto& w : optWarnings)
+            result.warnings.push_back("quality: " + w);
     }
 
     result.topology = result.mesh.topologyStats();

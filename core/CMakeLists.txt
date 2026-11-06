@@ -12,7 +12,6 @@ if(NOT GEOFORGE_STANDALONE_ONLY)
   add_subdirectory(terrain)
   add_subdirectory(imagery)
   add_subdirectory(job)
-  add_subdirectory(pipeline)
 
   # geoforge_core：抽取层聚合库（投影 / 瓦片 / 几何环 / BRD / 工具）。
   add_library(geoforge_core STATIC version.cpp)
@@ -26,4 +25,7 @@ if(NOT GEOFORGE_STANDALONE_ONLY)
       geoforge_core_geometry
       geoforge_core_vector
       geoforge_job)
+
+  # 作业执行管线依赖 geoforge_core，需在其定义之后加入。
+  add_subdirectory(pipeline)
 endif()

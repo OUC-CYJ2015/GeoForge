@@ -292,14 +292,22 @@ bool decode(const std::uint8_t* data, std::size_t size, Tile& out, std::string& 
         return false;
     }
 
-    // 扩展段：u8 extensionId + u32 length + length 字节，跳过。
+    // 扩展段：u8 extensionId + u32 length + length 字节，保留供上层读取。
     while (r.remaining() > 0) {
         std::uint8_t extensionId = 0;
         std::uint32_t length = 0;
-        if (!r.u8(extensionId) || !r.u32(length) || !r.skip(length)) {
+        if (!r.u8(extensionId) || !r.u32(length) || r.remaining() < length) {
             err = "qmesh: truncated extension";
             return false;
         }
+        Extension ext;
+        ext.extensionId = extensionId;
+        ext.data.resize(length);
+        if (length > 0) {
+            std::memcpy(ext.data.data(), r.data + r.pos, length);
+            r.pos += length;
+        }
+        tile.extensions.push_back(std::move(ext));
     }
 
     out = std::move(tile);
@@ -364,6 +372,13 @@ bool encode(const Tile& tile, std::vector<std::uint8_t>& out, std::string& err)
     encodeEdgeIndices(w, tile.southIndices);
     encodeEdgeIndices(w, tile.eastIndices);
     encodeEdgeIndices(w, tile.northIndices);
+
+    // Extensions: u8 extensionId + u32 length + length bytes
+    for (const auto& ext : tile.extensions) {
+        w.u8(ext.extensionId);
+        w.u32(static_cast<std::uint32_t>(ext.data.size()));
+        for (auto byte : ext.data) w.u8(byte);
+    }
 
     return true;
 }

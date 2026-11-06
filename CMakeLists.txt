@@ -27,7 +27,17 @@ option(GEOFORGE_STANDALONE_ONLY "只构建 geoforge_tin / geoforge_qmesh，不�
 # STANDALONE_ONLY 模式下 Dependencies.cmake 内部整体跳过。
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Dependencies.cmake)
 
+# 先开启测试，保证各子目录（CLI/单元测试）注册的 add_test 都能被收集。
+if(GEOFORGE_BUILD_TESTS)
+  enable_testing()
+endif()
+
 add_subdirectory(core)
+
+# SDK 出口（C ABI）依赖 nlohmann_json，STANDALONE_ONLY 下无外部依赖可用。
+if(NOT GEOFORGE_STANDALONE_ONLY)
+  add_subdirectory(sdk)
+endif()
 
 # STANDALONE_ONLY 下不解析外部依赖（httplib/json），无服务可构建。
 if(GEOFORGE_BUILD_SERVICE AND NOT GEOFORGE_STANDALONE_ONLY)
@@ -39,7 +49,6 @@ if(GEOFORGE_BUILD_CLI AND NOT GEOFORGE_STANDALONE_ONLY)
 endif()
 
 if(GEOFORGE_BUILD_TESTS)
-  enable_testing()
   add_subdirectory(tests/unit)
   add_subdirectory(tests/compat)
   add_subdirectory(tests/tin_oracle)

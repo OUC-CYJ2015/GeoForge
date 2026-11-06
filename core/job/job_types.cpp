@@ -99,4 +99,14 @@ void to_json(nlohmann::json& j, const Event& e) {
     };
 }
 
+std::string jobToJsonText(const NormalizedJob& job) {
+    nlohmann::json j = job;
+    return j.dump(2);
+}
+
+std::string eventToJsonText(const Event& e) {
+    nlohmann::json j = e;
+    return j.dump();
+}
+
 } // namespace geoforge::job

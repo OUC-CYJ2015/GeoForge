@@ -54,4 +54,7 @@ struct NormalizedJob {
     double regionCenterLat() const;
 };
 
+// 规范化作业的 JSON 文本（用于写出 job.json）。
+std::string jobToJsonText(const NormalizedJob& job);
+
 } // namespace geoforge::job

@@ -63,6 +63,27 @@ static inline int geoforge_exit_code(geoforge_error_code code)
     }
 }
 
+/* 错误码的契约名称（与 JSON result.code 一致），供 CLI 与 C ABI 共用。 */
+static inline const char* geoforge_error_code_name(geoforge_error_code code)
+{
+    switch (code) {
+    case GEOFORGE_OK:             return "Ok";
+    case GEOFORGE_E_ARGUMENT:     return "Argument";
+    case GEOFORGE_E_JOB_SCHEMA:   return "JobSchema";
+    case GEOFORGE_E_REGION:       return "Region";
+    case GEOFORGE_E_CRS:          return "Crs";
+    case GEOFORGE_E_PROVIDER:     return "Provider";
+    case GEOFORGE_E_NETWORK:      return "Network";
+    case GEOFORGE_E_TILE:         return "Tile";
+    case GEOFORGE_E_DATA:         return "Data";
+    case GEOFORGE_E_IO:           return "Io";
+    case GEOFORGE_E_DEPENDENCY:   return "Dependency";
+    case GEOFORGE_E_CANCELLED:    return "Cancelled";
+    case GEOFORGE_E_INTERNAL:     return "Internal";
+    }
+    return "Internal";
+}
+
 #ifdef __cplusplus
 }
 #endif

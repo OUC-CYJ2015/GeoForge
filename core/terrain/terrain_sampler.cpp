@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <future>
 #include <string>
 
 namespace geoforge::terrain {
@@ -34,6 +35,32 @@ std::vector<tin::Point> sampleTileVertices(const qmesh::Tile& tile,
         pts.push_back(p);
     }
     return pts;
+}
+
+std::vector<std::vector<tin::Point>> sampleTilesParallel(
+    core::ThreadPool& pool,
+    const std::vector<std::pair<qmesh::Tile, TileBounds>>& tiles,
+    const SamplerOptions& opts)
+{
+    std::vector<std::future<std::vector<tin::Point>>> futures;
+    futures.reserve(tiles.size());
+
+    for (const auto& [tile, bounds] : tiles) {
+        futures.push_back(pool.submit([&tile, &bounds, opts] {
+            return sampleTileVertices(tile, bounds, opts);
+        }));
+    }
+
+    std::vector<std::vector<tin::Point>> results;
+    results.reserve(tiles.size());
+    for (auto& f : futures) {
+        try {
+            results.push_back(f.get());
+        } catch (...) {
+            results.emplace_back();
+        }
+    }
+    return results;
 }
 
 }  // namespace geoforge::terrain

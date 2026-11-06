@@ -34,15 +34,21 @@ void JobContext::error(const std::string& msg, const std::string& phase) {
 }
 
 void JobContext::emit(const std::string& level, double progress, const std::string& msg, const std::string& phase) {
-    std::lock_guard<std::mutex> lk(mu_);
     Event e;
-    e.seq = nextSeq_++;
-    e.ts = nowUtcIso();
-    e.level = level;
-    e.phase = phase;
-    e.message = msg;
-    e.progress = progress;
-    events_.push_back(std::move(e));
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        e.seq = nextSeq_++;
+        e.ts = nowUtcIso();
+        e.level = level;
+        e.phase = phase;
+        e.message = msg;
+        e.progress = progress;
+        events_.push_back(e);
+    }
+    // 回调在锁外执行，避免 sink 写盘时阻塞其它事件线程。
+    if (callback_) {
+        callback_(e);
+    }
 }
 
 std::string JobContext::nowUtcIso() {

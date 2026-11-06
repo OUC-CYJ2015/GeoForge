@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <string>
 
@@ -20,6 +21,39 @@ std::string buildCesiumTerrainUrl(std::uint32_t assetId, std::uint32_t level,
         << "/terrain/" << level << "/" << x << "/" << y
         << ".terrain?v=" << version;
     return oss.str();
+}
+
+std::vector<TileResult> ITileFetcher::fetchBatch(
+    core::ThreadPool& pool,
+    const std::vector<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>>& requests,
+    const std::atomic<bool>* cancel)
+{
+    std::vector<std::future<std::optional<std::vector<std::uint8_t>>>> futures;
+    futures.reserve(requests.size());
+
+    for (const auto& [level, x, y] : requests) {
+        if (cancel && cancel->load())
+            break;
+        futures.push_back(pool.submit([this, level, x, y, cancel] {
+            return fetch(level, x, y, cancel);
+        }));
+    }
+
+    std::vector<TileResult> results;
+    results.reserve(requests.size());
+    for (std::size_t i = 0; i < futures.size(); ++i) {
+        TileResult r;
+        r.level = std::get<0>(requests[i]);
+        r.x = std::get<1>(requests[i]);
+        r.y = std::get<2>(requests[i]);
+        try {
+            r.data = futures[i].get();
+        } catch (...) {
+            r.data = std::nullopt;
+        }
+        results.push_back(std::move(r));
+    }
+    return results;
 }
 
 namespace {

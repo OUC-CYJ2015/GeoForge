@@ -22,7 +22,9 @@
 | nlohmann/json | 3.11.3 | `nlohmann-json` | `nlohmann_json::nlohmann_json` | 作业与配置解析 |
 | zlib | 1.3.1 | `zlib` | `ZLIB::ZLIB` | 压缩传输 |
 | minizip | 1.3.1 | `minizip` | `unofficial::minizip::minizip` | 资源包、缓存压缩 |
-| CGAL（可选） | 6.0 | `cgal` | `CGAL::CGAL` | Delaunay 构网（规划能力，默认关闭） |
+| CGAL（可选） | 6.0 | `cgal` | `CGAL::CGAL` | Delaunay 对照 / 可选适配（默认关闭；内置 CDT 已实现） |
+
+> 当前接入状态：PROJ、GeographicLib、cpp-httplib、OpenSSL、nlohmann/json、zlib 已实际使用；GDAL、Clipper2、minizip 已安装但尚未接入代码（影像 / 裁切 / 资源包模块仍为 stub）；CGAL 默认关闭。
 
 ### 已启用的特性
 

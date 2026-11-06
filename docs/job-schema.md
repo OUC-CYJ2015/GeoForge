@@ -1,6 +1,6 @@
 # 作业契约（v1）
 
-> Phase 0 固化产物。机器可读版本见 [job.schema.json](job.schema.json)，返回与事件结构见 [result.schema.json](result.schema.json)、[event.schema.json](event.schema.json)，错误码枚举见 [error_codes.h](../sdk/include/geoforge/error_codes.h)。
+> Phase 0 固化产物，Phase 2 追加可选 `mesh` 构网参数。机器可读版本见 [job.schema.json](job.schema.json)，返回与事件结构见 [result.schema.json](result.schema.json)、[event.schema.json](event.schema.json)，错误码枚举见 [error_codes.h](../sdk/include/geoforge/error_codes.h)。
 
 库、CLI、服务共用同一份作业描述，差异只在入口：CLI 用 `--job job.json` 读取文件，服务用 `POST /api/v1/jobs` 提交 JSON 体，SDK 通过 C ABI 传字符串。
 
@@ -22,6 +22,7 @@
 | `featureType` | string | 条件 | — | 矢量要素：`Building` / `Water`，仅 `DownloadBrd` 需要 |
 | `threads` | integer | 否 | 4 | 并发线程数，`1`～`64` |
 | `useCache` | boolean | 否 | `true` | 是否复用瓦片缓存 |
+| `mesh` | object | 否 | 见 §4.1 | 构网参数，仅 `ExportMesh` / `CutMesh` 使用 |
 
 `region` 是**有序闭环**：点序即多边形顶点顺序，允许重复首点闭合。跨 180° 经线的区域暂不支持。
 
@@ -76,6 +77,22 @@
 }
 ```
 
+### 4.1 构网参数 `mesh`
+
+`mesh` 为 Phase 2 新增的可选对象，缺省值即现有默认行为，不改变既有作业语义。
+
+| 字段 | 类型 | 默认 | 约束 | 说明 |
+| --- | --- | --- | --- | --- |
+| `maxErrorMeters` | number | `0.0` | ≥ 0 | 相对源高程的最大允许偏差 |
+| `minAngleDeg` | number | `15.0` | > 0，< 60 | 三角形最小角目标（质量优化） |
+| `maxEdgeMeters` | number | `30.0` | > 0 | 边界与断裂线加密的最大边长 |
+| `keepBreaklines` | boolean | `true` | — | 是否保留水系 / 道路等断裂线 |
+| `quantizeBits` | integer | `15` | `1`～`15` | quantized-mesh 顶点量化位数 |
+
+> 当前 `mesh` 参数已完成解析并随作业模型持久化；`minAngleDeg` / `maxEdgeMeters` 已用于质量优化，`maxErrorMeters` 已接入 LOD 边收缩简化，`keepBreaklines` 与 `quantizeBits` 尚未接入作业管线（quantized-mesh 编码当前固定 15 位）。
+>
+> `ExportMesh` 写出的 quantized-mesh 追加了两条扩展：顶点法线扩展与自定义 `0x47` 经纬度边界扩展（32 字节小端 f64：`minLon, maxLon, minLat, maxLat`）。`CutMesh` 依赖 `0x47` 反量化输入瓦片；缺失或长度不符时返回 `Data`。
+
 ## 5. 统一返回
 
 ```json
@@ -127,6 +144,13 @@ workspace/
 - 作业 ID 由服务端分配，本地 CLI 缺省为 `job-<序号>`；同一工作区不得重名。
 - 所有中间产物必须落在 `temp/`，取消后保留，成功后可被清理。
 - 产物不得写出到工作区之外，`output` 为绝对路径时由服务端裁剪到工作区。
+
+CLI 执行约定（与上表一致）：
+
+- 作业目录默认为 `RuntimeConfig.workspaceRoot/job-<n>`；`--job-id` 可指定 ID，重名即报错。
+- 解析失败时在当前目录写出 `result.json`（`JobSchema`），不创建作业目录。
+- `ExportMesh` / `CutMesh` 成功时 `artifacts` 返回规范化后的 `output` 路径；失败时 `result.json` 与 `events.jsonl` 同样写出。
+- 其余四类作业当前返回 `Internal`（Phase 2.2 补齐）。
 
 `events.jsonl` 每行一条事件，结构见 [event.schema.json](event.schema.json)：
 

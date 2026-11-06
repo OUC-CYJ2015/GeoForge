@@ -155,7 +155,8 @@ TriangulateResult triangulate(const std::vector<Point>& points, const Triangulat
 
     // ---- 增量插入 ----
     std::vector<std::uint32_t> meshVertexOf(m, kInvalidIndex); // 保留序号 → 网格顶点
-    std::vector<char> faceMark;                                // BFS 空腔标记（按需扩容）
+    std::vector<std::uint32_t> faceStamp;                      // BFS 标记数组（stamp 模式）
+    std::uint32_t stamp = 0;                                   // 当前 BFS 轮次唯一值
     std::vector<std::uint32_t> bfsQueue;
     std::vector<std::uint32_t> cavity;
     struct HoleEdge {
@@ -225,10 +226,14 @@ TriangulateResult triangulate(const std::vector<Point>& points, const Triangulat
         meshVertexOf[ki] = v;
 
         // Bowyer-Watson：BFS 收集 incircle>0（或 ==0 且插入点索引小于对顶点）的面。
-        if (faceMark.size() < mesh.faces().size())
-            faceMark.resize(mesh.faces().size() * 2 + 16, 0);
-        const char stamp = 1;
-        auto clearMarks = [&] { std::fill(faceMark.begin(), faceMark.end(), 0); };
+        if (faceStamp.size() < mesh.faces().size())
+            faceStamp.resize(mesh.faces().size() * 2 + 16, 0);
+        ++stamp;
+        if (stamp == 0) {
+            stamp = 1; // 避免和初始 0 值混淆
+            // 极端情况：uint32 溢出重置时，把已标记的 face 全清（罕见，几乎不会发生）
+            std::fill(faceStamp.begin(), faceStamp.end(), 0u);
+        }
         bfsQueue.clear();
         cavity.clear();
         holeEdges.clear();
@@ -250,7 +255,7 @@ TriangulateResult triangulate(const std::vector<Point>& points, const Triangulat
             return v < opposite;
         };
 
-        faceMark[f] = stamp;
+        faceStamp[f] = stamp;
         bfsQueue.push_back(f);
         for (size_t qi = 0; qi < bfsQueue.size(); ++qi) {
             std::uint32_t g = bfsQueue[qi];
@@ -264,11 +269,11 @@ TriangulateResult triangulate(const std::vector<Point>& points, const Triangulat
                     holeEdges.push_back(HoleEdge{e.origin, mesh.halfEdges()[t].origin});
                     continue;
                 }
-                if (faceMark[g2] == stamp)
+                if (faceStamp[g2] == stamp)
                     continue;
                 std::uint32_t opposite = mesh.halfEdges()[mesh.halfEdges()[t].prev].origin;
                 if (inCavity(g2, opposite)) {
-                    faceMark[g2] = stamp;
+                    faceStamp[g2] = stamp;
                     bfsQueue.push_back(g2);
                 } else {
                     holeEdges.push_back(HoleEdge{e.origin, mesh.halfEdges()[t].origin});
@@ -287,7 +292,6 @@ TriangulateResult triangulate(const std::vector<Point>& points, const Triangulat
         }
         if (newFace != kInvalidIndex)
             lastFace = newFace;
-        clearMarks();
     }
 
     // ---- 拆除超三角：删去所有含超顶点的面，再墓碑化超顶点 ----

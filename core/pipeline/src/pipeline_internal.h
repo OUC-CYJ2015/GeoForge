@@ -1,0 +1,86 @@
+// pipeline 内部共享工具：区域校验、瓦片枚举、量化边界扩展、公共构网步骤。
+#pragma once
+
+#include "geoforge/pipeline/pipeline.h"
+
+#include "geometry/ring.h"
+#include "geoforge/qmesh/types.h"
+#include "geoforge/terrain/projector.h"
+#include "geoforge/terrain/terrain_sampler.h"
+#include "geoforge/tin/types.h"
+
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace geoforge::pipeline::detail {
+
+constexpr std::uint32_t kMaxTiles = 4096;
+constexpr std::size_t kMaxPoints = 8000000;
+constexpr std::uint8_t kGeoBoundsExtension = 0x47;
+
+struct RegionInfo {
+    std::vector<Vec2> ring; // 已闭合、逆时针、经纬度
+    double minLon = 0.0;
+    double minLat = 0.0;
+    double maxLon = 0.0;
+    double maxLat = 0.0;
+};
+
+geoforge_error_code validateRegion(const job::NormalizedJob& job, RegionInfo& out,
+                                   std::string& msg);
+
+struct TileCoord {
+    std::uint32_t level = 0;
+    std::uint32_t x = 0;
+    std::uint32_t y = 0;
+};
+
+geoforge_error_code enumerateTiles(const RegionInfo& region, std::uint32_t level,
+                                   std::vector<TileCoord>& out, std::string& msg);
+
+bool tileBounds(std::uint32_t level, std::uint32_t x, std::uint32_t y,
+                const qmesh::Tile& tile, terrain::TileBounds& out, std::string& msg);
+
+std::string resolvePath(const job::RuntimeConfig& cfg, const std::string& path);
+
+// 经纬度去重键（1e-7° 网格）。
+std::uint64_t lonLatKey(double lon, double lat);
+
+// 把经纬度外环投影并按 maxEdgeMeters 加密，追加到 points，outerLoop 指向这些点。
+// 边界点高程取最近采样点。
+geoforge_error_code projectAndDensifyBoundary(
+    terrain::ProjectionContext& pctx, const std::vector<Vec2>& ring,
+    const std::vector<tin::Point>& samples, double maxEdgeMeters,
+    std::vector<tin::Point>& points, tin::Polyline& outerLoop,
+    const std::atomic<bool>* cancel, std::string& msg);
+
+// CDT + 质量优化 + LOD 简化（均在投影坐标下）。
+geoforge_error_code triangulateAndSimplify(job::JobContext& ctx,
+                                           std::vector<tin::Point> points,
+                                           tin::Polyline outerLoop,
+                                           const job::MeshParams& params,
+                                           tin::HalfEdgeMesh& mesh,
+                                           std::string& msg);
+
+// 反投影 + mesh→qmesh + 写 bounds 扩展 + encode。
+geoforge_error_code inverseAndEncode(job::JobContext& ctx, tin::HalfEdgeMesh& mesh,
+                                     terrain::ProjectionContext& pctx,
+                                     const RegionInfo& region,
+                                     std::vector<std::uint8_t>& bytes,
+                                     std::string& msg);
+
+bool readQMeshFile(const std::string& path, std::vector<std::uint8_t>& bytes,
+                   std::string& msg);
+bool writeQMeshFile(const std::string& path, const std::vector<std::uint8_t>& bytes,
+                    std::string& msg);
+
+void appendBoundsExtension(qmesh::Tile& tile, const RegionInfo& region);
+bool readBoundsExtension(const qmesh::Tile& tile, double& minLon, double& maxLon,
+                         double& minLat, double& maxLat);
+
+JobResult runExportMesh(job::JobContext& ctx, const PipelineDeps& deps);
+JobResult runCutMesh(job::JobContext& ctx, const PipelineDeps& deps);
+
+} // namespace geoforge::pipeline::detail

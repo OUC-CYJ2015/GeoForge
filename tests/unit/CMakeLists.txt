@@ -60,4 +60,34 @@ if(TARGET geoforge_tin)
   add_executable(geoforge_unit_cdt test_cdt.cpp)
   target_link_libraries(geoforge_unit_cdt PRIVATE geoforge_tin)
   add_test(NAME unit.cdt COMMAND $<TARGET_FILE:geoforge_unit_cdt>)
+
+  add_executable(geoforge_unit_simplify test_simplify.cpp)
+  target_link_libraries(geoforge_unit_simplify PRIVATE geoforge_tin)
+  add_test(NAME unit.simplify COMMAND $<TARGET_FILE:geoforge_unit_simplify>)
+endif()
+
+if(TARGET geoforge_tin_capi)
+  add_executable(geoforge_unit_capi test_tin_capi.cpp)
+  target_link_libraries(geoforge_unit_capi PRIVATE geoforge_tin_capi nlohmann_json::nlohmann_json)
+  target_compile_features(geoforge_unit_capi PRIVATE cxx_std_17)
+  # 测试 exe 与 C ABI DLL 不在同一目录，运行前复制一份。
+  add_custom_command(TARGET geoforge_unit_capi POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      $<TARGET_FILE:geoforge_tin_capi> $<TARGET_FILE_DIR:geoforge_unit_capi>)
+  add_test(NAME unit.capi COMMAND $<TARGET_FILE:geoforge_unit_capi>)
+endif()
+
+if(TARGET geoforge_pipeline)
+  add_executable(geoforge_unit_pipeline test_pipeline_mesh.cpp)
+  target_link_libraries(geoforge_unit_pipeline PRIVATE
+    geoforge_pipeline geoforge_qmesh geoforge_terrain geoforge_core)
+  if(NOT VCPKG_INSTALLED_DIR)
+    set(VCPKG_INSTALLED_DIR ${CMAKE_SOURCE_DIR}/vcpkg_installed)
+  endif()
+  if(NOT VCPKG_TARGET_TRIPLET)
+    set(VCPKG_TARGET_TRIPLET x64-windows)
+  endif()
+  target_compile_definitions(geoforge_unit_pipeline PRIVATE
+    GEOFORGE_TEST_PROJ_DATA="${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/proj")
+  add_test(NAME unit.pipeline COMMAND $<TARGET_FILE:geoforge_unit_pipeline>)
 endif()
