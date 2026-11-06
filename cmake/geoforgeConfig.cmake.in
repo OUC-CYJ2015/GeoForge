@@ -1,0 +1,24 @@
+@PACKAGE_INIT@
+
+# GeoForge 组件包配置。当前导出组件：tin（构网内核）、qmesh（quantized-mesh 编解码）。
+set(_geoforge_supported_components tin qmesh)
+foreach(_comp ${geoforge_FIND_COMPONENTS})
+  if(NOT _comp IN_LIST _geoforge_supported_components)
+    set(geoforge_FOUND FALSE)
+    set(geoforge_NOT_FOUND_MESSAGE "不支持的组件: ${_comp}（可用: tin qmesh）")
+    return()
+  endif()
+endforeach()
+
+include("${CMAKE_CURRENT_LIST_DIR}/geoforgeTargets.cmake")
+
+# 按目标是否存在标记组件状态，供 check_required_components 判定。
+foreach(_comp ${geoforge_FIND_COMPONENTS})
+  if(TARGET geoforge::${_comp})
+    set(geoforge_${_comp}_FOUND TRUE)
+  else()
+    set(geoforge_${_comp}_FOUND FALSE)
+  endif()
+endforeach()
+
+check_required_components(geoforge)

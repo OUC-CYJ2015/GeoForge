@@ -1,0 +1,4 @@
+{"seq": 0, "ts": "2026-11-05T04:00:00Z", "level": "info", "phase": "fetch", "message": "开始下载地形瓦片", "progress": 0.0}
+{"seq": 1, "ts": "2026-11-05T04:00:05Z", "level": "info", "phase": "fetch", "message": "瓦片 12/40", "progress": 0.3}
+{"seq": 2, "ts": "2026-11-05T04:00:09Z", "level": "warn", "phase": "fetch", "message": "1 个瓦片重试后成功", "progress": 0.75}
+{"seq": 3, "ts": "2026-11-05T04:00:10Z", "level": "info", "phase": "encode", "message": "写出 output.mesh", "progress": 1.0}

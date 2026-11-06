@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "type": "DownloadBrd",
+  "output": "workspace/job-brd-small/output.brd",
+  "region": [
+    [116.10, 39.90],
+    [116.50, 39.90],
+    [116.50, 40.20],
+    [116.10, 40.20]
+  ],
+  "featureType": "Building",
+  "crs": "CGCS2000",
+  "centralMeridian": 117,
+  "threads": 4,
+  "useCache": true
+}

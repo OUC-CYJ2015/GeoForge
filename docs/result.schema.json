@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://geoforge.invalid/schema/result.schema.json",
+  "title": "GeoForge 统一返回",
+  "description": "所有入口共用的返回结构，字段语义见 job-schema.md §5。失败时同样写出 result.json。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "artifacts"],
+  "properties": {
+    "code": {
+      "description": "错误码字符串，与 error_codes.h 枚举同名（去掉 GEOFORGE_ 前缀）。",
+      "type": "string",
+      "enum": [
+        "Ok",
+        "Argument",
+        "JobSchema",
+        "Region",
+        "Crs",
+        "Provider",
+        "Network",
+        "Tile",
+        "Data",
+        "Io",
+        "Dependency",
+        "Cancelled",
+        "Internal"
+      ]
+    },
+    "message": {
+      "description": "面向人的说明，不含堆栈与绝对路径。",
+      "type": "string"
+    },
+    "artifacts": {
+      "description": "最终产物相对路径列表，主产物在前；失败时为空数组。",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}

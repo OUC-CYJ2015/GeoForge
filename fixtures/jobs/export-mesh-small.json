@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "type": "ExportMesh",
+  "output": "workspace/job-mesh-small/output.mesh",
+  "region": [
+    [116.10, 39.90],
+    [116.50, 39.90],
+    [116.50, 40.20],
+    [116.10, 40.20]
+  ],
+  "demLevel": 14,
+  "terrainSource": "CesiumIon",
+  "threads": 4,
+  "useCache": true
+}

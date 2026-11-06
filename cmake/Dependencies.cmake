@@ -1,5 +1,9 @@
 include_guard(GLOBAL)
 
+# STANDALONE_ONLY 只构建 geoforge_tin / geoforge_qmesh（仅依赖标准库），
+# 不解析任何外部第三方库，供第三方项目独立引用构网与 MESH 编解码模块。
+if(NOT GEOFORGE_STANDALONE_ONLY)
+
 # 外部第三方库统一入口。
 #
 # 约定：
@@ -111,3 +115,5 @@ if(GEOFORGE_MISSING_DEPS)
     "     预设会由 CMake 自动按 vcpkg.json 安装依赖\n\n"
     "说明：vcpkg.json 只包含外部第三方库；EICAD/DNM 等 Windows 内部库不在此列。")
 endif()
+
+endif() # NOT GEOFORGE_STANDALONE_ONLY

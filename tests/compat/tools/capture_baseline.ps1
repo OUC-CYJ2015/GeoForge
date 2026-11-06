@@ -96,6 +96,37 @@ $json = $doc | ConvertTo-Json -Depth 20
 [System.IO.File]::WriteAllText($Manifest, $json, (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host "已更新清单：$Manifest"
+
+# 按指标模板生成文件级指标；几何/语义指标留空，待 Phase 1/2 解析器补齐。
+$indexPath = Join-Path $OutDir 'metrics\index.json'
+if (Test-Path -LiteralPath $indexPath) {
+    $index = Get-Content -LiteralPath $indexPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $entry = $index.cases.$CaseId
+    if ($null -eq $entry) {
+        Write-Warning "指标模板中没有用例 $CaseId，跳过指标生成"
+    }
+    else {
+        $primary = $null
+        foreach ($ext in $entry.primaryExtensions) {
+            $primary = $artifacts | Where-Object { $_.path.ToLower().EndsWith($ext) } | Select-Object -First 1
+            if ($null -ne $primary) { break }
+        }
+        if ($null -eq $primary) {
+            $primary = $artifacts | Sort-Object bytes -Descending | Select-Object -First 1
+            Write-Warning "未找到主产物扩展名，回退为最大文件：$($primary.path)"
+        }
+        $metricsDoc = [ordered]@{
+            caseId     = $CaseId
+            capturedAt = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+            artifact   = [pscustomobject]@{ bytes = $primary.bytes; sha256 = $primary.sha256 }
+            metrics    = $entry.template.metrics
+        }
+        $metricsOut = Join-Path $OutDir "metrics\$CaseId.json"
+        $metricsJson = $metricsDoc | ConvertTo-Json -Depth 10
+        [System.IO.File]::WriteAllText($metricsOut, $metricsJson, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host "已生成指标模板：$metricsOut（几何指标待解析器填充）"
+    }
+}
 foreach ($artifact in $artifacts) {
     Write-Host ("  {0}  {1} bytes  {2}" -f $artifact.path, $artifact.bytes, $artifact.sha256)
 }

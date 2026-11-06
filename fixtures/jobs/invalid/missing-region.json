@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "type": "ExportImage",
+  "output": "workspace/job-image-small/output.tif",
+  "imageLevel": 16,
+  "mapSource": "Tianditu"
+}

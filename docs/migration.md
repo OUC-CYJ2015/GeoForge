@@ -2,6 +2,17 @@
 
 > 旧项目 `ZcGisWorker` 只作为行为基线，不成为运行时依赖。采集结果写入 [manifest.json](../fixtures/baseline/manifest.json)，对比工具见 [compare_metrics.py](../tests/compat/compare_metrics.py)。
 
+## 0. 当前状态
+
+Phase 0 已关闭，基线采集延后为 Phase 2 前置项：
+
+- 已采集 **0/4** 用例，`manifest.json` 中 `captured` 均为 `null`；
+- 脚本、清单、指标模板、对比器与结构校验均已就绪（`compat.baseline` 通过）；
+- 上次试跑 `image-small` 失败，原因是运行环境的数据源与代理冲突：天地图直连返回 200、经 `127.0.0.1:7890` 代理返回 418；谷歌必须走代理才能访问；
+- 解除阻塞：关闭系统代理后采天地图，或保留代理并把数据源切到谷歌，二者择一。
+
+进入 Phase 2 的语义对比前，必须先补齐 4 个用例，或明确改为「按规范验收、放弃兼容对齐」。
+
 ## 1. 前置条件
 
 旧程序为 CEF 桌面壳，`--mode` 只能预填界面参数，**必须人工点击“下载”**完成采集。已部署的可用副本：
@@ -92,6 +103,27 @@ F:\DnnGisWorker\x64\Release\
 | 影像 | 像素差异 | 平均差 ≤ 1%，且无整块缺失瓦片 |
 
 对比器 `compare_metrics.py` 只消费指标 JSON，不解析产物；解析器随 Phase 1/2 落地。整数指标精确比较，浮点指标按 `atol/rtol` 判定。
+
+### 5.1 指标模板与采集产物
+
+每类用例的指标键与容差固化在 [metrics/index.json](../fixtures/baseline/metrics/index.json)，采集脚本按 `primaryExtensions` 选主产物并自动生成 `metrics/<case>.json`：
+
+| 用例 | 指标键 | 默认容差 |
+| --- | --- | --- |
+| `image-small` | `width` `height` `bands` `bbox_wgs84` `missing_tiles` | `atol=1.0`、`rtol=1e-3` |
+| `dnm-small` | `bbox_projected` `vertexCount` `triangleCount` `areaM2` | `atol=0.001`、`rtol=1e-3` |
+| `brd-small` | `featureCount` `vertexCount` `bbox_projected` `areaM2` | `atol=0.001`、`rtol=1e-3` |
+| `mesh-small` | `bbox_wgs84` `vertexCount` `triangleCount` `areaM2` `minAngleDeg` `maxElevationError` | `atol=0.001`、`rtol=1e-3` |
+
+`artifact`（`bytes`、`sha256`）由采集脚本立即回填；语义指标先保持 `null`，待 Phase 1/2 的 DNM/MESH/BRD/影像解析器补齐，避免用文件大小冒充几何结果。
+
+采集后按用例运行对比：
+
+```bash
+python tests/compat/compare_metrics.py fixtures/baseline/metrics/mesh-small.json out/job-mesh/metrics.json --atol 0.001 --rtol 1e-3
+```
+
+`compat.baseline`（CTest）只校验清单、模板与已采集指标的完整性，不要求已采集。
 
 ## 6. 迁移顺序
 

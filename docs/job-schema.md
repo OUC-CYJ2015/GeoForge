@@ -1,6 +1,6 @@
 # 作业契约（v1）
 
-> Phase 0 固化产物。机器可读版本见 [job.schema.json](job.schema.json)，错误码枚举见 [error_codes.h](../sdk/include/geoforge/error_codes.h)。
+> Phase 0 固化产物。机器可读版本见 [job.schema.json](job.schema.json)，返回与事件结构见 [result.schema.json](result.schema.json)、[event.schema.json](event.schema.json)，错误码枚举见 [error_codes.h](../sdk/include/geoforge/error_codes.h)。
 
 库、CLI、服务共用同一份作业描述，差异只在入口：CLI 用 `--job job.json` 读取文件，服务用 `POST /api/v1/jobs` 提交 JSON 体，SDK 通过 C ABI 传字符串。
 
@@ -90,6 +90,8 @@
 - `message`：面向人的说明，不含堆栈、不含绝对路径。
 - `artifacts`：最终产物相对路径列表，顺序稳定（主产物在前）。
 
+机器可读结构见 [result.schema.json](result.schema.json)：`code` 与 `artifacts` 必填，`message` 可选，且禁止出现未知字段。
+
 ## 6. 错误码
 
 | `code` 字符串 | 枚举 | 含义 | CLI 退出码 | HTTP |
@@ -126,6 +128,19 @@ workspace/
 - 所有中间产物必须落在 `temp/`，取消后保留，成功后可被清理。
 - 产物不得写出到工作区之外，`output` 为绝对路径时由服务端裁剪到工作区。
 
+`events.jsonl` 每行一条事件，结构见 [event.schema.json](event.schema.json)：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `seq` | integer | 是 | 作业内从 0 单调递增 |
+| `ts` | string | 是 | RFC 3339 UTC 时间 |
+| `level` | string | 是 | `info` / `warn` / `error` |
+| `phase` | string | 否 | 管线阶段名，如 `fetch` / `stitch` / `build` / `encode` |
+| `message` | string | 是 | 面向人的说明，不含堆栈 |
+| `progress` | number | 否 | 整体进度 `0`～`1`，缺省表示该事件不推进进度 |
+
+SSE 与 `--progress-json` 输出同一序列，仅传输形态不同。
+
 ## 8. 与旧项目的字段映射
 
 旧程序入口为 `DnnGisWorker.exe --mode <0|1|2|3> --path <path>`，`--path` 在 mode 2 是作业 JSON，在 mode 0/1 直接是输出路径。迁移时的对应关系：
@@ -148,14 +163,22 @@ workspace/
 
 ## 9. 校验
 
+契约自检（标准库实现，无需额外依赖，已注册为 CTest `compat.contract`）：
+
+```bash
+python tests/compat/validate_contract.py
+```
+
+覆盖：6 类作业样例通过、`fixtures/jobs/invalid/` 全部被拒、返回与事件样例通过、非法返回/事件被拒、`error_codes.h` 与本文档 §6 及 `result.schema.json` 枚举一致。
+
+如需标准校验器（可选）：
+
 ```bash
 python -m jsonschema -i fixtures/jobs/export-dnm-small.json docs/job.schema.json
 ```
-
-（需要 `jsonschema` 包；未安装时可跳过，契约本身不依赖该校验器。）
 
 ## 10. 变更规则
 
 - 新增可选字段不破坏兼容；删除字段、修改语义或枚举值需递增 `version`。
 - 错误码、作业类型枚举、产物文件名均为稳定契约的一部分。
-- 任何契约变更必须同步更新 `job.schema.json`、本文档与 `error_codes.h`。
+- 任何契约变更必须同步更新 `job.schema.json`、`result.schema.json`、`event.schema.json`、本文档与 `error_codes.h`，并保证 `ctest` 中的 `compat.contract` 与 `unit.error_codes` 通过。

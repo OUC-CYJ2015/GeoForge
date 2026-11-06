@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "type": "UnknownJob",
+  "output": "workspace/job-unknown/output.bin",
+  "region": [
+    [116.10, 39.90],
+    [116.50, 39.90],
+    [116.50, 40.20]
+  ]
+}

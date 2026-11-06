@@ -509,11 +509,13 @@ GeoForge 以 [ZcGisWorker](../ZcGisWorker) 作为行为基线，但**不作为�
 
 ## 14. 路线图
 
-### Phase 0：契约与基线
+### Phase 0：契约与基线（已关闭，基线延后）
 
-- 固化作业 JSON、错误码、产物布局；
-- 采集旧项目基线数据；
-- 建立兼容测试框架。
+- 固化作业 JSON、错误码、产物布局 —— 完成，由 `compat.contract` 与 `unit.error_codes` 守护；
+- 建立兼容测试框架 —— 完成，由 `compat.metrics.tolerance`、`compat.metrics.regression`、`compat.baseline` 守护；
+- 采集旧项目基线数据 —— **延后为 Phase 2 前置项**，当前 0/4。
+
+> 决策记录：基线采集受运行环境限制（天地图经系统代理返回 418、谷歌必须走代理），与代码能力无关。兼容验收不阻塞 Phase 1；进入 Phase 2「与旧项目做语义对比」之前，必须先完成 4 个用例采集，或明确改为「按规范验收、放弃兼容对齐」。
 
 ### Phase 1：纯算法内核
 

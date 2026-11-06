@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "description": "基线指标模板。null 表示待采集填充；采集脚本按 primaryExtensions 选择主产物并回填 artifact 字段，几何/语义指标由解析器在 Phase 1/2 落地后补充。",
+  "cases": {
+    "image-small": {
+      "primaryExtensions": [".jpg", ".tif", ".tiff"],
+      "tolerance": { "atol": 1.0, "rtol": 0.001 },
+      "template": {
+        "artifact": { "bytes": null, "sha256": null },
+        "metrics": {
+          "width": null,
+          "height": null,
+          "bands": null,
+          "bbox_wgs84": null,
+          "missing_tiles": null
+        }
+      }
+    },
+    "dnm-small": {
+      "primaryExtensions": [".dnm"],
+      "tolerance": { "atol": 0.001, "rtol": 0.001 },
+      "template": {
+        "artifact": { "bytes": null, "sha256": null },
+        "metrics": {
+          "bbox_projected": null,
+          "vertexCount": null,
+          "triangleCount": null,
+          "areaM2": null
+        }
+      }
+    },
+    "brd-small": {
+      "primaryExtensions": [".brd"],
+      "tolerance": { "atol": 0.001, "rtol": 0.001 },
+      "template": {
+        "artifact": { "bytes": null, "sha256": null },
+        "metrics": {
+          "featureCount": null,
+          "vertexCount": null,
+          "bbox_projected": null,
+          "areaM2": null
+        }
+      }
+    },
+    "mesh-small": {
+      "primaryExtensions": [".mesh", ".terrain"],
+      "tolerance": { "atol": 0.001, "rtol": 0.001 },
+      "template": {
+        "artifact": { "bytes": null, "sha256": null },
+        "metrics": {
+          "bbox_wgs84": null,
+          "vertexCount": null,
+          "triangleCount": null,
+          "areaM2": null,
+          "minAngleDeg": null,
+          "maxElevationError": null
+        }
+      }
+    }
+  }
+}

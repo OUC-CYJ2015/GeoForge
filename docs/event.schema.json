@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://geoforge.invalid/schema/event.schema.json",
+  "title": "GeoForge 作业事件",
+  "description": "events.jsonl 每行一条事件；SSE 与 --progress-json 共用同一序列。字段语义见 job-schema.md §7。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["seq", "ts", "level", "message"],
+  "properties": {
+    "seq": {
+      "description": "事件序号，同一作业内从 0 开始单调递增。",
+      "type": "integer",
+      "minimum": 0
+    },
+    "ts": {
+      "description": "事件时间，RFC 3339 字符串（UTC）。",
+      "type": "string",
+      "minLength": 1
+    },
+    "level": {
+      "description": "事件级别。",
+      "type": "string",
+      "enum": ["info", "warn", "error"]
+    },
+    "phase": {
+      "description": "管线阶段名，如 fetch / stitch / build / encode。",
+      "type": "string",
+      "minLength": 1
+    },
+    "message": {
+      "description": "面向人的说明。",
+      "type": "string"
+    },
+    "progress": {
+      "description": "整体进度，0～1；不携带该字段表示该事件不推进进度。",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    }
+  }
+}
