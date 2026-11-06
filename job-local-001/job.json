@@ -1,0 +1,4 @@
+{
+  "output": "workspace/job-mesh-small/output.mesh",
+  "type": "ExportMesh"
+}

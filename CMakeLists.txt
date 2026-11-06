@@ -29,6 +29,15 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Dependencies.cmake)
 
 add_subdirectory(core)
 
+# STANDALONE_ONLY 下不解析外部依赖（httplib/json），无服务可构建。
+if(GEOFORGE_BUILD_SERVICE AND NOT GEOFORGE_STANDALONE_ONLY)
+  add_subdirectory(service)
+endif()
+
+if(GEOFORGE_BUILD_CLI AND NOT GEOFORGE_STANDALONE_ONLY)
+  add_subdirectory(cli)
+endif()
+
 if(GEOFORGE_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests/unit)

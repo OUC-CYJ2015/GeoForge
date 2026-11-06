@@ -916,4 +916,82 @@ bool HalfEdgeMesh::validate(std::string* err) const
     return true;
 }
 
+std::uint32_t HalfEdgeMesh::collapseEdge(std::uint32_t h)
+{
+    // 参数校验：活着、非约束、twin 活着且都是内部面
+    if (!isAliveHalfEdge(h) || isConstrained(h))
+        return kInvalidIndex;
+    const std::uint32_t t = halfEdges_[h].twin;
+    if (t == kInvalidIndex || !isAliveHalfEdge(t))
+        return kInvalidIndex;
+    const std::uint32_t f1 = halfEdges_[h].face;
+    const std::uint32_t f2 = halfEdges_[t].face;
+    if (f1 == kInvalidIndex || f2 == kInvalidIndex)
+        return kInvalidIndex;
+    if (!isAliveFace(f1) || !isAliveFace(f2))
+        return kInvalidIndex;
+
+    const std::uint32_t a = halfEdges_[h].origin;
+    const std::uint32_t b = halfEdges_[t].origin;
+
+    // 不允许收缩边界顶点
+    if ((vertices_[a].flags & vertex_flags::kBoundary) != 0 ||
+        (vertices_[b].flags & vertex_flags::kBoundary) != 0)
+        return kInvalidIndex;
+
+    // 新顶点置于中点
+    const std::uint32_t v = addVertex(
+        (vertices_[a].x + vertices_[b].x) * 0.5,
+        (vertices_[a].y + vertices_[b].y) * 0.5,
+        (vertices_[a].z + vertices_[b].z) * 0.5);
+
+    // 先移除两个相邻面（deferRelink，最后统一 relinkBoundary）
+    removeFaceInternal(f1, true);
+    removeFaceInternal(f2, true);
+
+    // 重路由所有 origin 为 a 或 b 的活着半边 → v；同步更新 edgeMap_
+    const std::uint32_t nhe = static_cast<std::uint32_t>(halfEdges_.size());
+    for (std::uint32_t i = 0; i < nhe; ++i) {
+        HalfEdge& he = halfEdges_[i];
+        if (he.origin == kInvalidIndex)
+            continue;
+        if (he.origin != a && he.origin != b)
+            continue;
+
+        const std::uint32_t ht = he.twin;
+        const bool twinAlive = (ht != kInvalidIndex && halfEdges_[ht].origin != kInvalidIndex);
+        const std::uint32_t dest = twinAlive ? halfEdges_[ht].origin : kInvalidIndex;
+
+        if (dest != kInvalidIndex) {
+            edgeMap_.erase(edgeKey(he.origin, dest));
+            edgeMap_.erase(edgeKey(dest, he.origin));
+        }
+
+        he.origin = v;
+
+        if (dest != kInvalidIndex) {
+            edgeMap_[edgeKey(v, dest)] = i;
+            if (twinAlive)
+                edgeMap_[edgeKey(dest, v)] = ht;
+        }
+    }
+
+    // 墓碑化 a 和 b
+    vertexAlive_[a] = 0;
+    vertexAlive_[b] = 0;
+    vertices_[a].outgoing = kInvalidIndex;
+    vertices_[b].outgoing = kInvalidIndex;
+
+    // 为新顶点设置 outgoing
+    for (std::uint32_t i = 0; i < nhe; ++i) {
+        if (halfEdges_[i].origin == v) {
+            vertices_[v].outgoing = i;
+            break;
+        }
+    }
+
+    relinkBoundary();
+    return v;
+}
+
 } // namespace geoforge::tin
