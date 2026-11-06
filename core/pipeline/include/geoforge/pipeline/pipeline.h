@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geoforge/pipeline/job_result.h"
+#include "geoforge/imagery/tile_fetcher.h"
 #include "geoforge/job/job_context.h"
 #include "geoforge/job/job_types.h"
 #include "geoforge/job/runtime_config.h"
@@ -18,6 +19,8 @@ namespace geoforge::pipeline {
 struct PipelineDeps {
     std::function<std::unique_ptr<terrain::ITileFetcher>(
         const job::NormalizedJob&, const job::RuntimeConfig&)> makeTerrainFetcher;
+    std::function<std::unique_ptr<imagery::IImageryTileFetcher>(
+        const job::NormalizedJob&, const job::RuntimeConfig&)> makeImageryFetcher;
     std::uint32_t cesiumAssetId = 1;
     std::string terrainVersion = "1.0";
 };

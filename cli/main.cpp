@@ -68,9 +68,9 @@ void printCapabilities()
 {
     json cap;
     cap["version"] = kVersion;
-    cap["implementedJobTypes"] = json::array({"ExportMesh", "CutMesh"});
-    cap["plannedJobTypes"] =
-        json::array({"ExportDnm", "ExportImage", "DownloadBrd", "CutImage"});
+    cap["implementedJobTypes"] = json::array(
+        {"ExportMesh", "CutMesh", "ExportDnm", "ExportImage", "DownloadBrd", "CutImage"});
+    cap["plannedJobTypes"] = json::array();
     cap["crs"] = json::array({
         geoforge::crsToString(geoforge::CrsType::WGS84UTM),
         geoforge::crsToString(geoforge::CrsType::CGCS2000),
@@ -88,9 +88,9 @@ void printCapabilities()
         {"quantizeBits", {{"fixed", 15}}}};
     cap["providers"] = {
         {"terrain", {{"CesiumIon", "http"}}},
-        {"imagery", "unavailable"},
-        {"brd", "unavailable"},
-        {"dnm", "unavailable"}};
+        {"imagery", "http"},
+        {"brd", "http+geojson"},
+        {"dnm", "v1"}};
     std::cout << cap.dump(2) << "\n";
 }
 

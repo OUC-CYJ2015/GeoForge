@@ -1,8 +1,13 @@
 add_library(geoforge_pipeline STATIC
   event_sink.cpp
   src/pipeline.cpp
+  src/terrain_mesh_build.cpp
   src/export_mesh.cpp
-  src/cut_mesh.cpp)
+  src/export_dnm.cpp
+  src/cut_mesh.cpp
+  src/download_brd.cpp
+  src/export_image.cpp
+  src/cut_image.cpp)
 add_library(geoforge::pipeline ALIAS geoforge_pipeline)
 target_include_directories(geoforge_pipeline
   PUBLIC
@@ -14,6 +19,9 @@ target_link_libraries(geoforge_pipeline
     geoforge_core
     geoforge_job
     geoforge_terrain
+    geoforge_imagery
   PRIVATE
     geoforge_tin
-    geoforge_qmesh)
+    geoforge_qmesh
+    httplib::httplib
+    nlohmann_json::nlohmann_json)

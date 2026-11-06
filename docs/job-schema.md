@@ -11,18 +11,18 @@
 | `version` | integer | 否 | 1 | 契约版本，当前仅接受 1 |
 | `type` | string | 是 | — | 作业类型，见 §4 |
 | `output` | string | 是 | — | 主产物路径；相对路径相对作业工作区解析 |
-| `input` | string | 条件 | — | 输入产物路径，仅 `CutMesh` / `CutImage` 需要 |
+| `input` | string | 条件 | — | 输入产物路径：`CutMesh` / `CutImage` 必需；`DownloadBrd` 可用它指定本地 GeoJSON 源 |
 | `region` | array | 是 | — | 区域环，`[[lon, lat], ...]`（WGS84），至少 3 点，首尾闭合可省略 |
 | `crs` | string | 条件 | `WGS84UTM` | 目标投影坐标系，见 §2 |
 | `centralMeridian` | number | 条件 | — | 投影带中央经线经度，`-180`～`180` |
 | `demLevel` | integer | 条件 | 14 | 地形层级，`1`～`23` |
 | `imageLevel` | integer | 条件 | 16 | 影像层级，`1`～`22` |
-| `mapSource` | string | 条件 | `Tianditu` | 影像源：`Tianditu` / `Google` / `Gaode` / `ArcGIS` / `Custom` |
+| `mapSource` | string | 条件 | `Tianditu` | 影像源：`Tianditu` / `Google` / `Gaode` / `ArcGIS` / `Custom`；`Custom` 需给出含 `{z}` `{x}` `{y}` 占位符的 http(s) URL 模板 |
 | `terrainSource` | string | 否 | `CesiumIon` | 地形源：`CesiumIon` / `ArcGIS` / `Custom` |
 | `featureType` | string | 条件 | — | 矢量要素：`Building` / `Water`，仅 `DownloadBrd` 需要 |
 | `threads` | integer | 否 | 4 | 并发线程数，`1`～`64` |
 | `useCache` | boolean | 否 | `true` | 是否复用瓦片缓存 |
-| `mesh` | object | 否 | 见 §4.1 | 构网参数，仅 `ExportMesh` / `CutMesh` 使用 |
+| `mesh` | object | 否 | 见 §4.1 | 构网参数，`ExportMesh` / `CutMesh` / `ExportDnm` 使用 |
 
 `region` 是**有序闭环**：点序即多边形顶点顺序，允许重复首点闭合。跨 180° 经线的区域暂不支持。
 
@@ -54,10 +54,14 @@
 | --- | --- | --- |
 | `ExportDnm` | `crs` `centralMeridian` `demLevel` `imageLevel` | `.dnm` |
 | `ExportMesh` | `demLevel` | `.mesh` |
-| `ExportImage` | `imageLevel` `mapSource` | `.jpg` / `.tif`、`_mat/` |
+| `ExportImage` | `imageLevel` `mapSource` | `.jpg` / `.tif` |
 | `DownloadBrd` | `featureType` | `.brd` |
 | `CutMesh` | `input` | `.mesh` |
 | `CutImage` | `input` | `.jpg` / `.tif` |
+
+> 产物格式：`ExportMesh` / `CutMesh` 写 quantized-mesh；`ExportDnm` 写自有 DNM v1（小端，magic `GFDNM1`，8 字节 magic + `u32` 版本 + `u32` crsId + `f64` 中央经线 + `f64` 经纬度包围盒 + 顶点/三角形计数 + 每顶点 `f64 x` / `f64 y` / `f32 z` + 每三角形 3×`u32`，布局见 `core/dnm/include/geoforge/dnm/dnm.h`）；`ExportImage` / `CutImage` 按扩展名写 GeoTIFF（`.tif`）或 JPEG（`.jpg`），GeoTIFF 按区域环裁边并保留透明度，JPEG 按外接矩形裁剪。
+>
+> `DownloadBrd` 的 `input` 非空时读取本地 GeoJSON（支持 `FeatureCollection` / `Feature` / `Polygon` / `MultiPolygon`，属性 `height` / `elv` / `levels` 映射为高程）；为空时查询 Overpass。影像瓦片使用 Web Mercator（EPSG:3857）编号，输出重投影到 WGS84。
 
 示例可直接使用仓库中的样例：[export-dnm-small.json](../fixtures/jobs/export-dnm-small.json)、[export-image-small.json](../fixtures/jobs/export-image-small.json)。
 
@@ -79,7 +83,7 @@
 
 ### 4.1 构网参数 `mesh`
 
-`mesh` 为 Phase 2 新增的可选对象，缺省值即现有默认行为，不改变既有作业语义。
+`mesh` 为 Phase 2 新增的可选对象，缺省值即现有默认行为，不改变既有作业语义；`ExportMesh` / `CutMesh` / `ExportDnm` 三条构网管线共用同一份参数与采样构网流程。
 
 | 字段 | 类型 | 默认 | 约束 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -150,7 +154,7 @@ CLI 执行约定（与上表一致）：
 - 作业目录默认为 `RuntimeConfig.workspaceRoot/job-<n>`；`--job-id` 可指定 ID，重名即报错。
 - 解析失败时在当前目录写出 `result.json`（`JobSchema`），不创建作业目录。
 - `ExportMesh` / `CutMesh` 成功时 `artifacts` 返回规范化后的 `output` 路径；失败时 `result.json` 与 `events.jsonl` 同样写出。
-- 其余四类作业当前返回 `Internal`（Phase 2.2 补齐）。
+- 六类作业均已实现：成功时返回 `Ok`，失败时按 §6 返回对应错误码，并同样写出 `result.json` 与 `events.jsonl`。
 
 `events.jsonl` 每行一条事件，结构见 [event.schema.json](event.schema.json)：
 

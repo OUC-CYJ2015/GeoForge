@@ -56,6 +56,14 @@ geoforge_error_code projectAndDensifyBoundary(
     std::vector<tin::Point>& points, tin::Polyline& outerLoop,
     const std::atomic<bool>* cancel, std::string& msg);
 
+// 共享地形构网流程：校验 → 枚举/下载瓦片 → 采样 → 投影 → 约束三角化 → LOD。
+// 成功后 mesh 顶点为投影坐标（米），region 为 WGS84 环与 bbox。
+geoforge_error_code buildTerrainMesh(job::JobContext& ctx, const PipelineDeps& deps,
+                                     terrain::ProjectionContext& projection,
+                                     RegionInfo& region,
+                                     tin::HalfEdgeMesh& mesh,
+                                     std::string& msg);
+
 // CDT + 质量优化 + LOD 简化（均在投影坐标下）。
 geoforge_error_code triangulateAndSimplify(job::JobContext& ctx,
                                            std::vector<tin::Point> points,
@@ -82,5 +90,9 @@ bool readBoundsExtension(const qmesh::Tile& tile, double& minLon, double& maxLon
 
 JobResult runExportMesh(job::JobContext& ctx, const PipelineDeps& deps);
 JobResult runCutMesh(job::JobContext& ctx, const PipelineDeps& deps);
+JobResult runExportDnm(job::JobContext& ctx, const PipelineDeps& deps);
+JobResult runDownloadBrd(job::JobContext& ctx, const PipelineDeps& deps);
+JobResult runExportImage(job::JobContext& ctx, const PipelineDeps& deps);
+JobResult runCutImage(job::JobContext& ctx, const PipelineDeps& deps);
 
 } // namespace geoforge::pipeline::detail

@@ -1,4 +1,4 @@
-// 离线端到端：ExportMesh / CutMesh / 取消 / 瓦片失败 / 非法区域 / 未实现类型。
+// 离线端到端：ExportMesh / CutMesh / 取消 / 瓦片失败 / 非法区域 / 未知影像源。
 // 使用 MockTileFetcher 注入合成 quantized-mesh 瓦片，全程不访问网络。
 #include "geoforge/job/job_context.h"
 #include "geoforge/job/job_types.h"
@@ -318,13 +318,15 @@ int main()
         check(result.code == GEOFORGE_E_REGION, "self-intersecting region -> Region");
     }
 
-    // ---- 6. 未实现类型 ----
+    // ---- 6. 未知影像源 ----
     {
         NormalizedJob job = makeJob(JobType::ExportImage);
-        job.output = "out/image.png";
+        job.output = "out/image.tif";
+        job.imageLevel = 10;
+        job.mapSource = "Nope";
         JobContext ctx(job, cfg, "job-6");
         const auto result = geoforge::pipeline::runJob(ctx, makeDeps(tileBytes));
-        check(result.code == GEOFORGE_E_INTERNAL, "ExportImage -> Internal");
+        check(result.code == GEOFORGE_E_PROVIDER, "unsupported map source -> Provider");
     }
 
     fs::remove_all(root, ec);

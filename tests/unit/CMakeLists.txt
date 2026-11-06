@@ -36,6 +36,10 @@ if(TARGET geoforge_core)
   add_executable(geoforge_unit_brd test_brd.cpp)
   target_link_libraries(geoforge_unit_brd PRIVATE geoforge_core)
   add_test(NAME unit.brd COMMAND $<TARGET_FILE:geoforge_unit_brd>)
+
+  add_executable(geoforge_unit_dnm test_dnm.cpp)
+  target_link_libraries(geoforge_unit_dnm PRIVATE geoforge_core)
+  add_test(NAME unit.dnm COMMAND $<TARGET_FILE:geoforge_unit_dnm>)
 endif()
 
 if(TARGET geoforge_qmesh)
@@ -90,4 +94,14 @@ if(TARGET geoforge_pipeline)
   target_compile_definitions(geoforge_unit_pipeline PRIVATE
     GEOFORGE_TEST_PROJ_DATA="${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/proj")
   add_test(NAME unit.pipeline COMMAND $<TARGET_FILE:geoforge_unit_pipeline>)
+
+  add_executable(geoforge_unit_pipeline_extras test_pipeline_extras.cpp)
+  target_link_libraries(geoforge_unit_pipeline_extras PRIVATE
+    geoforge_pipeline geoforge_qmesh geoforge_terrain geoforge_core)
+  if(TARGET GDAL::GDAL)
+    target_link_libraries(geoforge_unit_pipeline_extras PRIVATE GDAL::GDAL)
+  endif()
+  target_compile_definitions(geoforge_unit_pipeline_extras PRIVATE
+    GEOFORGE_TEST_PROJ_DATA="${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/proj")
+  add_test(NAME unit.pipeline_extras COMMAND $<TARGET_FILE:geoforge_unit_pipeline_extras>)
 endif()

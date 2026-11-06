@@ -23,7 +23,7 @@
       "minLength": 1
     },
     "input": {
-      "description": "输入产物路径，仅 CutMesh / CutImage 需要。",
+      "description": "输入产物路径：CutMesh / CutImage 必需；DownloadBrd 可用它指定本地 GeoJSON 源。",
       "type": "string",
       "minLength": 1
     },
@@ -62,9 +62,12 @@
       "maximum": 22
     },
     "mapSource": {
-      "description": "影像数据源，默认 Tianditu。",
+      "description": "影像数据源，默认 Tianditu。Custom 可直接给出含 {z}/{x}/{y} 占位符的 http(s) URL 模板。",
       "type": "string",
-      "enum": ["Tianditu", "Google", "Gaode", "ArcGIS", "Custom"]
+      "oneOf": [
+        { "enum": ["Tianditu", "Google", "Gaode", "ArcGIS", "Custom"] },
+        { "pattern": "^https?://" }
+      ]
     },
     "terrainSource": {
       "description": "地形数据源，默认 CesiumIon。",
@@ -87,7 +90,7 @@
       "type": "boolean"
     },
     "mesh": {
-      "description": "构网参数，仅 ExportMesh / ExportDnm 可选。缺省即默认值。",
+      "description": "构网参数，ExportMesh / CutMesh / ExportDnm 可选。缺省即默认值。",
       "type": "object",
       "additionalProperties": false,
       "properties": {

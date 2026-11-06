@@ -553,14 +553,13 @@ JobResult runJob(job::JobContext& ctx, const PipelineDeps& deps)
         case job::JobType::CutMesh:
             return detail::runCutMesh(ctx, deps);
         case job::JobType::ExportDnm:
+            return detail::runExportDnm(ctx, deps);
         case job::JobType::ExportImage:
+            return detail::runExportImage(ctx, deps);
         case job::JobType::DownloadBrd:
-        case job::JobType::CutImage: {
-            const std::string msg =
-                job::jobTypeToString(ctx.job().type) + " 管线尚未实现（Phase 2.2）";
-            ctx.error(msg, "dispatch");
-            return JobResult{GEOFORGE_E_INTERNAL, msg, {}};
-        }
+            return detail::runDownloadBrd(ctx, deps);
+        case job::JobType::CutImage:
+            return detail::runCutImage(ctx, deps);
         }
     } catch (const std::exception& e) {
         ctx.error(std::string("管线异常: ") + e.what(), "exception");

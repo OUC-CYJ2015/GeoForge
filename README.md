@@ -2,7 +2,7 @@
 
 > 跨平台 GIS 数据处理引擎与后端服务
 
-**项目状态：Phase 0、Phase 1 已完成，Phase 2 核心离线闭环已完成。** 仓库已具备可构建的 C++17 工程与测试基线：作业契约、纯算法内核（投影 / 几何 / BRD / quantized-mesh / 精确谓词 / 半边拓扑 / CDT）、地形模块（瓦片下载、采样、投影、mesh→quantized-mesh、质量优化、LOD 简化、取消检查点）、作业执行管线（`ExportMesh` / `CutMesh` 端到端）、`geoforge_tin_capi` C ABI 与可真实执行的 CLI 已落地。影像处理、DNM / BRD 下载管线与旧项目语义对比仍属 Phase 2 剩余范围，详见 §14。
+**项目状态：Phase 0、Phase 1、Phase 2 已完成。** 仓库已具备可构建的 C++17 工程与测试基线：作业契约、纯算法内核（投影 / 几何 / BRD / DNM / quantized-mesh / 精确谓词 / 半边拓扑 / CDT）、地形模块（瓦片下载、采样、投影、mesh→quantized-mesh、质量优化、LOD 简化、取消检查点）、六类作业端到端执行管线、影像处理（下载 / 拼接 / 重投影 / 裁切）、`geoforge_tin_capi` C ABI 与可真实执行的 CLI 已落地。与旧项目的语义对比仍待 4/4 基线采集，详见 §14。
 
 GeoForge 源自 [ZcGisWorker](../ZcGisWorker) 的能力沉淀，目标是把“地形/影像下载、拼接、裁剪、构网、DNM/MESH/BRD 导出”从 Windows 桌面壳中剥离出来，形成可被其他产品集成、也可独立运行的核心引擎。
 
@@ -45,15 +45,15 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 | 能力 | 说明 | 状态 |
 | --- | --- | --- |
 | 地形瓦片下载 | Cesium quantized-mesh 等地形源 | 已实现（HTTP + 文件缓存 + 并发批下载 + 管线接入） |
-| 影像瓦片下载 | 天地图、谷歌、高德、ArcGIS、自有图层 | 未实现（`core/imagery` 为 stub） |
-| 影像拼接 | 按区域拼接、裁切、输出 JPEG/GeoTIFF | 未实现（`core/imagery` 为 stub） |
-| DNM 导出 | 数模写出、网格切分 | 未实现（无 Eicad 适配器） |
-| MESH 构网 | 三角网重建、地形网格导出（引擎见 §5） | 已实现（`ExportMesh` / `CutMesh` 端到端） |
+| 影像瓦片下载 | 天地图、谷歌、高德、ArcGIS、自定义 URL 模板 | 已实现（HTTP + 文件缓存 + 并发批下载 + 管线接入） |
+| 影像拼接 | 按区域拼接、裁切、输出 JPEG/GeoTIFF | 已实现（GDAL 解码 / 镶嵌 / 重投影 / 裁切） |
+| DNM 导出 | 数模写出、网格切分 | 已实现（自有 DNM v1 + `IDnmWriter`；Eicad 适配器未接入） |
+| MESH 构网 | 三角网重建、地形网格导出（引擎见 §5） | 已实现（`ExportMesh` / `CutMesh` / `ExportDnm` 端到端） |
 | 三维地形建模 | 半边拓扑 + 增量/约束 Delaunay、质量优化、LOD 简化 | 已实现（半边 / CDT / 质量优化 / 顶点法线 / 边收缩简化） |
-| BRD 导出 | 建筑/水系轮廓读写 | 读写单元已实现（Phase 1），下载管线未实现 |
+| BRD 导出 | 建筑/水系轮廓读写 | 已实现（BRD v2 读写 + Overpass / 本地 GeoJSON 下载） |
 | 区域与量算 | 矩形、多边形、KML/KMZ、JSON 区域 | 区域解析、闭环去重、自交校验与点在环内判定已实现 |
-| 坐标与高程 | WGS84/UTM/CGCS2000/北京54/西安80/越南2000，EGM2008 | 投影与大地水准面单元已实现，并接入 `ExportMesh` / `CutMesh` |
-| 缓存与网络 | 代理、重试、线程数、任务缓存 | 瓦片文件缓存与并发批下载已实现；代理 / 重试 / 令牌注入未接入 |
+| 坐标与高程 | WGS84/UTM/CGCS2000/北京54/西安80/越南2000，EGM2008 | 投影与大地水准面单元已实现，并接入 `ExportMesh` / `CutMesh` / `ExportDnm` |
+| 缓存与网络 | 代理、重试、线程数、任务缓存 | 瓦片文件缓存与并发批下载已实现；影像 / BRD 代理与天地图令牌已接入，重试策略未实现 |
 | 任务系统 | 提交、取消、进度、日志、产物 | 作业解析、`JobContext`、事件 sink、CLI 执行与结果写出已实现 |
 | 地物识别 | 建筑/水体分割、矢量化、人工复核 | 远期 |
 
@@ -68,7 +68,7 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 | 语言 | C++17 | 采用 | 内核与适配层 |
 | 构建 | CMake ≥ 3.21 + CMake Presets | 采用 | 跨平台构建、多 target |
 | 编译器 | MSVC / Clang / GCC | 采用 | Windows 优先，逐步覆盖 Linux/macOS |
-| 栅格与矢量 | GDAL 3.7+ | 依赖就绪，未接入 | 影像读取、拼接、裁剪、矢量化 |
+| 栅格与矢量 | GDAL 3.7+ | 已接入（影像解码 / 拼接 / 重投影 / 裁切） | 影像读取、拼接、裁剪；矢量化未接入 |
 | 投影 | PROJ | 采用 | 坐标系转换、UTM/地方坐标系 |
 | 高程 | GeographicLib + EGM2008 | 采用 | 大地高 → 正常高 |
 | 几何 | Clipper2 | 依赖就绪，未接入 | 多边形求交、裁切、网格切分 |
@@ -133,7 +133,7 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 
 > 目标：用纯 C++17 实现可移植的 TIN 构网引擎，替换 Windows-only 的 `EiTinMesher8.dll`，为 DNM 网格、MESH（quantized-mesh）与预览模型提供统一的几何来源。
 >
-> **实现状态（Phase 2 进行中）**：半边拓扑、精确谓词、增量 / 约束 Delaunay、段恢复、质量优化、quantized-mesh 编解码（含扩展段）、mesh→quantized-mesh（含顶点法线）已实现；构网与编解码有单元测试覆盖。LOD 简化（`collapseEdge` 已实现但未接入 `maxErrorMeters` 管线）、裁剪 / 孔洞端到端管线、C ABI 与 DNM 输出尚未完成。
+> **实现状态（Phase 2）**：半边拓扑、精确谓词、增量 / 约束 Delaunay、段恢复、质量优化、LOD 简化、quantized-mesh 编解码（含扩展段）、mesh→quantized-mesh（含顶点法线）、TIN C ABI 与 DNM 网格写出均已实现；构网与编解码有单元测试覆盖。孔洞 / 断裂线端到端管线尚未实现。
 
 ### 5.1 设计目标
 
@@ -209,13 +209,13 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
   → 产物：.mesh / DNM 网格 / OBJ·glTF 预览
 ```
 
-> 当前实现覆盖“采样 → 构网 → 质量优化 → LOD 简化 → quantized-mesh 编码”，`maxErrorMeters` 已接入 LOD 简化；DNM 网格与 OBJ·glTF 预览尚未接入。简化会保护边界顶点与约束边端点，并在收缩后进行拓扑校验。
+> 当前实现覆盖“采样 → 构网 → 质量优化 → LOD 简化 → quantized-mesh / DNM v1 编码”，`maxErrorMeters` 已接入 LOD 简化；`ExportDnm` 与 `ExportMesh` 共用同一套采样与构网流程，仅编码器不同；OBJ·glTF 预览尚未接入。简化会保护边界顶点与约束边端点，并在收缩后进行拓扑校验。
 
 质量参数：`minAngleDeg`（默认 15°）、`maxEdgeMeters`、`maxErrorMeters`（相对源高程的最大允许偏差）。不满足时先加密边界，再做翻转与边分裂；仍不满足则记录告警，不静默降级。
 
 ### 5.5 对外契约
 
-作业层复用现有 `ExportMesh` / `CutMesh`，追加可选 `mesh` 参数（向后兼容，缺省值即当前行为）。该字段已收录于 `docs/job.schema.json`，字段说明见 `docs/job-schema.md` §4.1：
+作业层复用现有 `ExportMesh` / `CutMesh` / `ExportDnm`，追加可选 `mesh` 参数（向后兼容，缺省值即当前行为）。该字段已收录于 `docs/job.schema.json`，字段说明见 `docs/job-schema.md` §4.1：
 
 ```json
 {
@@ -255,7 +255,7 @@ SDK 层通过 `ITinMesher` 注入，返回 `MeshResult`：
 | `geoforge_tin` | 精确谓词、半边拓扑、增量/约束 Delaunay、质量优化、简化 | C++17 标准库 | `include/geoforge/tin/` | 已实现（简化已接入管线） |
 | `geoforge_qmesh` | quantized-mesh 编解码（量化、zigzag、包围球、遮挡点、顶点法线扩展） | C++17 标准库 | `include/geoforge/qmesh/` | 已实现 |
 | `geoforge_terrain` | 瓦片下载、高程采样、投影、mesh→quantized-mesh | 上述两者 + `core/tile`、`core/projection`（私有） | 不单独对外 | 已实现 |
-| `geoforge_pipeline` | 作业执行管线：区域校验、瓦片枚举、采样、构网、编码、产物写出 | `geoforge_core` / `geoforge_job` / `geoforge_terrain` / `geoforge_tin` / `geoforge_qmesh` | `core/pipeline/include/geoforge/pipeline/` | 已实现（`ExportMesh` / `CutMesh`） |
+| `geoforge_pipeline` | 作业执行管线：区域校验、瓦片枚举、采样、构网、编码、产物写出 | `geoforge_core` / `geoforge_job` / `geoforge_terrain` / `geoforge_tin` / `geoforge_qmesh` / `geoforge_imagery` / `geoforge_dnm` | `core/pipeline/include/geoforge/pipeline/` | 已实现（六类作业端到端） |
 | `geoforge_tin_capi` | `geoforge_tin` 的 C ABI（JSON 字符串进出） | `geoforge_tin`、nlohmann-json | `sdk/capi/geoforge_tin_c.h` | 已实现 |
 | `geoforge_core` | 集成全部模块 | 私有链接以上目标 | `sdk/include/geoforge/` | 框架已实现（error_codes） |
 
@@ -322,10 +322,11 @@ GeoForge/
 │  │  ├─ terrain_sampler.*  # 解码后高程采样 + 并行采样
 │  │  ├─ projector.*        # 区域投影 / 反投影
 │  │  └─ mesh_to_qmesh.*    # 网格 → quantized-mesh
-│  ├─ imagery/              # 影像下载 / 拼接 / 裁切（当前为 stub）
+│  ├─ imagery/              # 影像瓦片下载 / 拼接 / 裁切（GDAL）
 │  ├─ vector/               # BRD 建筑 / 水系轮廓读写
+│  ├─ dnm/                  # DNM v1 数字导航模型读写
 │  ├─ job/                  # 作业类型、解析、运行时配置、JobContext
-│  └─ pipeline/             # 事件 sink（执行器尚未实现）
+│  └─ pipeline/             # 作业执行管线（六类作业）
 ├─ sdk/
 │  └─ include/geoforge/     # error_codes.h（C++ Facade / C ABI 规划中）
 ├─ cli/                     # 命令行骨架
@@ -333,7 +334,7 @@ GeoForge/
 ├─ frontend/
 │  └─ web/                  # Canvas 2D TIN 测试台
 ├─ tests/
-│  ├─ unit/                 # 11 个单元测试
+│  ├─ unit/                 # 16 个单元测试
 │  ├─ compat/               # 契约 / 基线 / 指标对比（4 个）
 │  └─ tin_oracle/           # 旧 DLL 对照夹具（默认跳过）
 ├─ fixtures/
@@ -425,7 +426,7 @@ ctest --test-dir build/standalone -C Release --output-on-failure
 | `CutMesh` | MESH 网格切分 |
 | `CutImage` | 影像裁切 |
 
-> 当前状态：作业类型、JSON 解析、`JobContext`、事件 sink 与执行管线已实现；`ExportMesh` / `CutMesh` 可端到端执行并写出产物，其余四类在 Phase 2.2 补齐，当前返回 `Internal`。`ExportMesh` / `CutMesh` 的可选 `mesh` 参数见 §5.5。
+> 当前状态：六类作业均已实现并可端到端执行。`ExportMesh` / `CutMesh` 输出 quantized-mesh；`ExportDnm` 输出自有 DNM v1；`ExportImage` / `CutImage` 输出 GeoTIFF 或 JPEG；`DownloadBrd` 支持 Overpass 与本地 GeoJSON。`mesh` 参数见 §5.5。
 
 统一返回：
 
@@ -499,9 +500,9 @@ GeoForge 以 [ZcGisWorker](../ZcGisWorker) 作为行为基线，但**不作为�
 
 | 层级 | 内容 | 状态 |
 | --- | --- | --- |
-| 单元测试 | 错误码、工具、投影、瓦片编号、环、BRD 往返、quantized-mesh、精确谓词、半边不变量、Delaunay、CDT、LOD 简化、TIN C ABI | 已实现（15 个） |
+| 单元测试 | 错误码、工具、投影、瓦片编号、环、BRD 往返、DNM 往返、quantized-mesh、精确谓词、半边不变量、Delaunay、CDT、LOD 简化、TIN C ABI | 已实现（16 个，另有 `cli.capabilities`） |
 | 构网属性测试 | 空外接圆、约束恢复、质量优化、qmesh 编解码、简化拓扑校验 | 已实现 |
-| 集成测试 | 小区域离线端到端：合成瓦片 → `ExportMesh` → 解码校验 → `CutMesh` 子区域，含取消 / 瓦片失败 / 非法区域 | 已实现（`unit.pipeline`，不访问网络） |
+| 集成测试 | 小区域离线端到端：合成瓦片 → `ExportMesh` → 解码校验 → `CutMesh` 子区域；`ExportDnm` / `DownloadBrd`（本地 GeoJSON）/ `ExportImage` / `CutImage`，含取消 / 瓦片失败 / 非法区域 | 已实现（`unit.pipeline`、`unit.pipeline_extras`，不访问网络） |
 | 兼容测试 | 作业契约、基线清单、指标容差 / 回归 | 框架已实现（4 个），旧项目基线数据 0/4 |
 | 服务测试 | 作业提交、进度订阅、取消、产物下载 | 未实现（当前仅 TIN 测试台） |
 | 前端回归 | 区域绘制、任务配置、结果预览 | 未实现（当前仅 Canvas TIN 测试台） |
@@ -541,7 +542,7 @@ GeoForge 以 [ZcGisWorker](../ZcGisWorker) 作为行为基线，但**不作为�
 - 建立 `geoforge_core` 与单元测试 —— 完成，11 个独立模块测试通过；
 - 去除全局状态与 UI 依赖 —— 完成。
 
-### Phase 2：管线与 CLI（核心离线闭环已完成，影像 / DNM / BRD 后续）
+### Phase 2：管线与 CLI（已完成）
 
 已完成：
 
@@ -553,13 +554,13 @@ GeoForge 以 [ZcGisWorker](../ZcGisWorker) 作为行为基线，但**不作为�
 - `ExportMesh` / `CutMesh` 端到端执行（quantized-mesh 内置 `0x47` 经纬度边界扩展，供 CutMesh 反量化）；
 - `geoforge_tin_capi`：JSON 字符串进出的 C ABI（版本 / 三角化 / 简化 / 释放）；
 - `geoforge` CLI 真实执行、`--capabilities`、作业目录 / 事件 / 结果写出；
-- 离线端到端集成测试与 TIN C ABI 测试。
+- `ExportDnm`（DNM v1）、`DownloadBrd`（Overpass / 本地 GeoJSON）、`ExportImage` / `CutImage`（GDAL 下载 / 拼接 / 重投影 / 裁切）；
+- 离线端到端集成测试、DNM 往返测试与 TIN C ABI 测试。
 
 未完成：
 
-- `ExportImage` / `CutImage` / `ExportDnm` / `DownloadBrd` 执行管线与产物写出；
-- 影像下载 / 拼接 / 裁切（GDAL）、DNM 写出、BRD 下载、Clipper2 裁切；
-- 与旧项目的语义对比（依赖 4/4 基线采集）。
+- 与旧项目的语义对比（依赖 4/4 基线采集）；
+- 孔洞 / 断裂线端到端管线、Eicad DNM 适配器。
 
 ### Phase 3：服务化（未开始）
 
@@ -589,7 +590,7 @@ GeoForge 以 [ZcGisWorker](../ZcGisWorker) 作为行为基线，但**不作为�
 ## 15. 平台与依赖说明
 
 - **Windows**：当前主要开发与验证平台；Eicad 的 DNM/MESH 适配器尚未接入。
-- **Linux/macOS**：内置 TIN 引擎（§5）已支持构网与 MESH 编码；地形瓦片下载与采样已实现；影像拼接 / 裁切、BRD 下载、DNM 写出尚未接入，后续由跨平台管线补齐。
+- **Linux/macOS**：内置 TIN 引擎（§5）已支持构网与 MESH 编码；地形瓦片下载与采样已实现；影像下载 / 拼接 / 裁切（GDAL）、BRD 下载（Overpass / 本地 GeoJSON）与 DNM v1 写出均通过跨平台管线实现，不依赖 Eicad。
 - **Eicad**：闭源、Windows-only，是跨平台的主要风险点。必须隔离在 `adapters/`，不得进入 `core`。
 - **CEF**：仅属于旧桌面壳，不在 GeoForge 核心依赖中。
 - **外部依赖**：统一由 `vcpkg.json`（manifest 模式）声明，`cmake/Dependencies.cmake` 负责查找与版本校验；不提供系统中已装库的隐式回退，详见 `docs/dependencies.md`。
