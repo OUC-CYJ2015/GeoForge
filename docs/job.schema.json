@@ -38,6 +38,34 @@
         "items": { "type": "number" }
       }
     },
+    "holes": {
+      "description": "孔洞环数组，WGS84 经纬度 [lon, lat]，每环至少 3 点，首尾闭合可省略。仅 ExportMesh / ExportDnm 使用；环顶点必须落在 region 内，环与环、环与外边界不得相交或接触。",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 3,
+        "items": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "number" }
+        }
+      }
+    },
+    "breaklines": {
+      "description": "断裂线折线数组（水系 / 道路 / 陡坎等），WGS84 经纬度 [lon, lat]，每条至少 2 点。仅 ExportMesh / ExportDnm 使用；mesh.keepBreaklines=false 时忽略。折线顶点必须落在 region 内，不得自交或与环相交（恰好一个公共端点除外）。",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "items": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "number" }
+        }
+      }
+    },
     "crs": {
       "description": "目标投影坐标系，名称与旧项目 cs 字段一致。",
       "type": "string",
@@ -88,6 +116,12 @@
     "useCache": {
       "description": "是否使用瓦片缓存，默认 true。",
       "type": "boolean"
+    },
+    "retry": {
+      "description": "瓦片 / 矢量下载失败后的重试次数（指数退避），默认 2；0 表示不重试。",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10
     },
     "mesh": {
       "description": "构网参数，ExportMesh / CutMesh / ExportDnm 可选。缺省即默认值。",

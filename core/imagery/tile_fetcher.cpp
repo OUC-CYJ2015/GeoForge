@@ -5,11 +5,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace geoforge::imagery {
 
@@ -109,11 +111,32 @@ SplitUrl splitUrl(const std::string& url)
     return out;
 }
 
+// 指数退避毫秒数：200ms 起逐次翻倍，上限 3.2s。
+std::uint32_t backoffMs(std::uint32_t attempt)
+{
+    return 200u << std::min(attempt, 4u);
+}
+
+// 分片 sleep（50ms 一片）以便及时响应取消；返回 false 表示已取消。
+bool sleepWithCancel(std::uint32_t ms, const std::atomic<bool>* cancel)
+{
+    std::uint32_t waited = 0;
+    while (waited < ms) {
+        if (cancel && cancel->load())
+            return false;
+        const std::uint32_t step = std::min(50u, ms - waited);
+        std::this_thread::sleep_for(std::chrono::milliseconds(step));
+        waited += step;
+    }
+    return true;
+}
+
 class HttpImageryFetcher final : public IImageryTileFetcher {
 public:
-    HttpImageryFetcher(std::string source, std::string cacheDir, std::string token)
+    HttpImageryFetcher(std::string source, std::string cacheDir, std::string token,
+                       std::uint32_t retry)
         : source_(std::move(source)), cacheDir_(std::move(cacheDir)),
-          token_(std::move(token))
+          token_(std::move(token)), retry_(std::min(retry, 5u))
     {
     }
 
@@ -138,13 +161,24 @@ public:
             return std::nullopt;
 
         const SplitUrl split = splitUrl(url);
-        httplib::Client cli(split.base);
-        cli.set_connection_timeout(10);
-        cli.set_read_timeout(30);
-        cli.set_follow_location(true);
-        auto res = cli.Get(split.path);
-        if (!res || res->status != 200)
-            return std::nullopt;
+        // 失败重试：仅网络错误或 429/5xx 可重试，其余 4xx 直接失败。
+        httplib::Result res;
+        for (std::uint32_t attempt = 0;; ++attempt) {
+            if (cancel && cancel->load())
+                return std::nullopt;
+            httplib::Client cli(split.base);
+            cli.set_connection_timeout(10);
+            cli.set_read_timeout(30);
+            cli.set_follow_location(true);
+            res = cli.Get(split.path);
+            if (res && res->status == 200)
+                break;
+            const bool retryable = !res || res->status == 429 || res->status >= 500;
+            if (!retryable || attempt >= retry_)
+                return std::nullopt;
+            if (!sleepWithCancel(backoffMs(attempt), cancel))
+                return std::nullopt;
+        }
 
         if (cancel && cancel->load())
             return std::nullopt;
@@ -161,6 +195,7 @@ private:
     std::string source_;
     std::string cacheDir_;
     std::string token_;
+    std::uint32_t retry_ = 0;
 };
 
 } // namespace
@@ -244,9 +279,9 @@ std::string buildImageryUrl(const std::string& source, std::uint32_t level,
 
 std::unique_ptr<IImageryTileFetcher> makeHttpImageryFetcher(
     const std::string& source, const std::string& cacheDir,
-    const std::string& token)
+    const std::string& token, std::uint32_t retry)
 {
-    return std::make_unique<HttpImageryFetcher>(source, cacheDir, token);
+    return std::make_unique<HttpImageryFetcher>(source, cacheDir, token, retry);
 }
 
 } // namespace geoforge::imagery

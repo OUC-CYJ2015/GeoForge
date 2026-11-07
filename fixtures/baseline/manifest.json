@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "deprecated": "2026-11-06 Phase 2 收尾决策：正式放弃旧项目基线采集，兼容验收改为按规范与属性测试；本清单仅保留存档，不要再回填 captured。",
   "legacy": {
     "exe": "F:\\DnnGisWorker\\x64\\Release\\DnnGisWorker.exe",
     "requiredRuntimeFiles": [

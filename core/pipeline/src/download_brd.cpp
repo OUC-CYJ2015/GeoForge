@@ -8,11 +8,13 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cctype>
 #include <filesystem>
 #include <limits>
 #include <sstream>
+#include <thread>
 
 namespace geoforge::pipeline::detail {
 
@@ -189,6 +191,26 @@ bool parseGeoJson(const std::string& text, BrdType type, const RegionInfo& regio
     return true;
 }
 
+// 指数退避毫秒数：200ms 起逐次翻倍，上限 3.2s。
+std::uint32_t backoffMs(std::uint32_t attempt)
+{
+    return 200u << std::min(attempt, 4u);
+}
+
+// 分片 sleep（50ms 一片）以便及时响应取消；返回 false 表示已取消。
+bool sleepWithCancel(std::uint32_t ms, const std::atomic<bool>* cancel)
+{
+    std::uint32_t waited = 0;
+    while (waited < ms) {
+        if (cancel && cancel->load())
+            return false;
+        const std::uint32_t step = std::min(50u, ms - waited);
+        std::this_thread::sleep_for(std::chrono::milliseconds(step));
+        waited += step;
+    }
+    return true;
+}
+
 std::string overpassQuery(BrdType type, const RegionInfo& region)
 {
     std::ostringstream oss;
@@ -313,7 +335,21 @@ JobResult runDownloadBrd(job::JobContext& ctx, const PipelineDeps& deps)
             }
         }
 
-        auto res = cli.Post("/api/interpreter", query, "text/plain; charset=utf-8");
+        // 失败重试：仅网络错误或 429/5xx 可重试，其余 4xx 直接失败。
+        const std::uint32_t maxRetries = std::min(job.retry, 5u);
+        httplib::Result res;
+        for (std::uint32_t attempt = 0;; ++attempt) {
+            if (ctx.cancelled())
+                return fail(ctx, GEOFORGE_E_CANCELLED, "已取消", "fetch");
+            res = cli.Post("/api/interpreter", query, "text/plain; charset=utf-8");
+            if (res && res->status == 200)
+                break;
+            const bool retryable = !res || res->status == 429 || res->status >= 500;
+            if (!retryable || attempt >= maxRetries)
+                break;
+            if (!sleepWithCancel(backoffMs(attempt), ctx.cancelFlag()))
+                return fail(ctx, GEOFORGE_E_CANCELLED, "已取消", "fetch");
+        }
         if (ctx.cancelled())
             return fail(ctx, GEOFORGE_E_CANCELLED, "已取消", "fetch");
         if (!res)

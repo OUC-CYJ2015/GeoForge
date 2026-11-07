@@ -46,8 +46,9 @@ std::string buildImageryUrl(const std::string& source, std::uint32_t level,
                             const std::string& token);
 
 // HTTP 下载器；cacheDir 为空表示不使用缓存。
+// retry 为失败后的重试次数（0 = 不重试，内部钳制到 5）；仅网络错误或 429/5xx 会重试。
 std::unique_ptr<IImageryTileFetcher> makeHttpImageryFetcher(
     const std::string& source, const std::string& cacheDir,
-    const std::string& token);
+    const std::string& token, std::uint32_t retry = 0);
 
 } // namespace geoforge::imagery

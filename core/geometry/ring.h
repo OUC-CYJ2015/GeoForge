@@ -19,6 +19,9 @@ bool pointInRing(const std::vector<Vec2>& ring, Vec2 p);
 // O(n²) 段交检测：相邻段共端点不算，共线重叠算相交。
 bool ringSelfIntersects(const std::vector<Vec2>& ring);
 
+// 开放折线自交检测：相邻段共端点不算，首尾不环绕。
+bool polylineSelfIntersects(const std::vector<Vec2>& line);
+
 // 首尾不同则补首点，使环闭合（幂等）。
 void closeRing(std::vector<Vec2>& ring);
 

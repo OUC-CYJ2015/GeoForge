@@ -120,7 +120,8 @@ JobResult runExportImage(job::JobContext& ctx, const PipelineDeps& deps)
                 cacheDir = (std::filesystem::path(ctx.tempDir()) / "imagery").string();
         }
         fetcher = imagery::makeHttpImageryFetcher(mapSource, cacheDir,
-                                                  ctx.config().terraServiceToken);
+                                                  ctx.config().terraServiceToken,
+                                                  job.retry);
     }
     if (!fetcher)
         return fail(ctx, GEOFORGE_E_PROVIDER, "无法创建影像下载器", "fetch");

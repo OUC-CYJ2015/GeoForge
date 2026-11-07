@@ -2,7 +2,7 @@
 
 > 跨平台 GIS 数据处理引擎与后端服务
 
-**项目状态：Phase 0、Phase 1、Phase 2 已完成。** 仓库已具备可构建的 C++17 工程与测试基线：作业契约、纯算法内核（投影 / 几何 / BRD / DNM / quantized-mesh / 精确谓词 / 半边拓扑 / CDT）、地形模块（瓦片下载、采样、投影、mesh→quantized-mesh、质量优化、LOD 简化、取消检查点）、六类作业端到端执行管线、影像处理（下载 / 拼接 / 重投影 / 裁切）、`geoforge_tin_capi` C ABI 与可真实执行的 CLI 已落地。与旧项目的语义对比仍待 4/4 基线采集，详见 §14。
+**项目状态：Phase 0、Phase 1、Phase 2 已完成。** 仓库已具备可构建的 C++17 工程与测试基线：作业契约、纯算法内核（投影 / 几何 / BRD / DNM / quantized-mesh / 精确谓词 / 半边拓扑 / CDT）、地形模块（瓦片下载、采样、投影、mesh→quantized-mesh、质量优化、LOD 简化、取消检查点）、六类作业端到端执行管线、影像处理（下载 / 拼接 / 重投影 / 裁切）、`geoforge_tin_capi` C ABI 与可真实执行的 CLI 已落地。与旧项目的基线对比已决策放弃，改为按规范与属性测试验收，详见 §14。
 
 GeoForge 源自 [ZcGisWorker](../ZcGisWorker) 的能力沉淀，目标是把“地形/影像下载、拼接、裁剪、构网、DNM/MESH/BRD 导出”从 Windows 桌面壳中剥离出来，形成可被其他产品集成、也可独立运行的核心引擎。
 
@@ -28,7 +28,7 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 - **可嵌入**：以静态库、动态库、C ABI、CLI 四种方式被集成。
 - **模块化**：构网内核 `geoforge_tin` 与 MESH 编解码 `geoforge_qmesh` 只依赖 C++17 标准库，可脱离 GeoForge 单独引用（见 §5.6）。
 - **可跨平台**：Windows 优先，Linux/macOS 逐步覆盖；平台差异收敛到适配层。
-- **可验证**：以旧项目输出为基线，建立语义级兼容测试。
+- **可验证**：以规范、契约与属性测试建立验收基线。
 - **可扩展**：AI 识别作为独立服务/接口接入，不污染核心管线。
 
 ### 非目标
@@ -53,7 +53,7 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 | BRD 导出 | 建筑/水系轮廓读写 | 已实现（BRD v2 读写 + Overpass / 本地 GeoJSON 下载） |
 | 区域与量算 | 矩形、多边形、KML/KMZ、JSON 区域 | 区域解析、闭环去重、自交校验与点在环内判定已实现 |
 | 坐标与高程 | WGS84/UTM/CGCS2000/北京54/西安80/越南2000，EGM2008 | 投影与大地水准面单元已实现，并接入 `ExportMesh` / `CutMesh` / `ExportDnm` |
-| 缓存与网络 | 代理、重试、线程数、任务缓存 | 瓦片文件缓存与并发批下载已实现；影像 / BRD 代理与天地图令牌已接入，重试策略未实现 |
+| 缓存与网络 | 代理、重试、线程数、任务缓存 | 瓦片文件缓存与并发批下载已实现；影像 / BRD 代理与天地图令牌已接入；作业级 `retry` 指数退避已接入地形 / 影像 / BRD 下载 |
 | 任务系统 | 提交、取消、进度、日志、产物 | 作业解析、`JobContext`、事件 sink、CLI 执行与结果写出已实现 |
 | 地物识别 | 建筑/水体分割、矢量化、人工复核 | 远期 |
 
@@ -133,7 +133,7 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 
 > 目标：用纯 C++17 实现可移植的 TIN 构网引擎，替换 Windows-only 的 `EiTinMesher8.dll`，为 DNM 网格、MESH（quantized-mesh）与预览模型提供统一的几何来源。
 >
-> **实现状态（Phase 2）**：半边拓扑、精确谓词、增量 / 约束 Delaunay、段恢复、质量优化、LOD 简化、quantized-mesh 编解码（含扩展段）、mesh→quantized-mesh（含顶点法线）、TIN C ABI 与 DNM 网格写出均已实现；构网与编解码有单元测试覆盖。孔洞 / 断裂线端到端管线尚未实现。
+> **实现状态（Phase 2）**：半边拓扑、精确谓词、增量 / 约束 Delaunay、段恢复、质量优化、LOD 简化、quantized-mesh 编解码（含扩展段）、mesh→quantized-mesh（含顶点法线）、TIN C ABI 与 DNM 网格写出均已实现；构网与编解码有单元测试覆盖。孔洞 / 断裂线端到端管线已实现（边界加密 → CDT 约束 → 域外裁剪）。
 
 ### 5.1 设计目标
 
@@ -279,17 +279,17 @@ SDK 层通过 `ITinMesher` 注入，返回 `MeshResult`：
 - **谓词**：与高精度参考随机对照，确保符号一致；
 - **拓扑**：随机点集 + 随机多边形区域，校验半边不变式与欧拉特征；
 - **Delaunay 性质**：空外接圆检查、最大最小角统计，与 CGAL 结果比对；
-- **兼容**：与旧项目 MESH 基线对比包围盒、顶点数、三角形数、面积、高程采样；
+- **兼容**：旧项目 MESH 基线对比已决策放弃，改为按 quantized-mesh 规范与编解码往返验收；
 - **确定性**：同输入重复运行，拓扑哈希一致；
-- **性能目标（尚未基准验证）**：单线程 100 万顶点增量构网 ≤ 5 s，峰值内存 ≤ 200 MB。
-- **当前覆盖**：谓词、半边不变式、Delaunay 空外接圆、约束恢复、质量优化、qmesh 编解码均有单元测试；旧项目 MESH 基线对比尚未启用。
+- **性能基线（`bench.cdt` 实测，2026-11-06）**：1 万点 + 外环约束构网耗时约 130 s、峰值内存 23 MB。耗时距“100 万顶点 ≤ 5 s”的目标差距大，瓶颈在增量插入的点定位（尚无空间索引，超线性增长：4 万点 > 8 分钟）；内存已满足 ≤ 200 MB。引入点定位索引属后续优化项。
+- **当前覆盖**：谓词、半边不变式、Delaunay 空外接圆、约束恢复、质量优化、qmesh 编解码均有单元测试；旧项目 MESH 基线对比已决策放弃。
 
 ### 5.8 风险与对策
 
 | 风险 | 对策 |
 | --- | --- |
 | 浮点退化导致翻转失败或死循环 | 精确谓词 + 符号扰动 + 操作次数上限与降级路径 |
-| 与旧 TinMesher 的边界/孔洞行为差异 | 基线覆盖含孔洞与断裂线的区域，按语义对比验收 |
+| 与旧 TinMesher 的边界/孔洞行为差异 | 以规范与属性测试覆盖含孔洞与断裂线的区域，按语义验收 |
 | CGAL 许可与构建体积 | 仅测试与可选适配器，默认构建不引入 |
 | 大区域内存与 LOD 接缝 | 分块构网 + 共享边界约束点；瓦片边缘加密与裙边 |
 | quantized-mesh 规范细节 | 以 CesiumJS 实际加载为准，编解码双向单测 |
@@ -334,11 +334,12 @@ GeoForge/
 ├─ frontend/
 │  └─ web/                  # Canvas 2D TIN 测试台
 ├─ tests/
-│  ├─ unit/                 # 16 个单元测试
+│  ├─ unit/                 # 17 个单元测试
 │  ├─ compat/               # 契约 / 基线 / 指标对比（4 个）
+│  ├─ benchmark/            # 性能基准（bench.cdt，LABELS=benchmark）
 │  └─ tin_oracle/           # 旧 DLL 对照夹具（默认跳过）
 ├─ fixtures/
-│  ├─ baseline/             # 基线清单（已采集 0/4）
+│  ├─ baseline/             # 基线清单（已弃用：决策放弃采集，保留存档）
 │  ├─ jobs/                 # 作业样例与契约测试输入
 │  └─ results/              # 离线指标样例
 ├─ docs/
@@ -375,7 +376,7 @@ cmake --build build/standalone --config Release
 ctest --test-dir build/standalone -C Release --output-on-failure
 ```
 
-当前验证结果（2026-11-06）：`vs2022-x64` Release 全量 CTest 16/16 通过；`GEOFORGE_STANDALONE_ONLY` 11/11 通过。
+当前验证结果（2026-11-06）：`vs2022-x64` Release 全量 CTest 23/23 通过（含 `bench.cdt` 性能基准）；`GEOFORGE_STANDALONE_ONLY` 13/13 通过。
 
 ### 构建选项
 
@@ -482,15 +483,15 @@ geoforge --capabilities
 
 ## 11. 与 ZcGisWorker 的关系
 
-GeoForge 以 [ZcGisWorker](../ZcGisWorker) 作为行为基线，但**不作为运行时依赖**。
+GeoForge 源自 [ZcGisWorker](../ZcGisWorker)，但**不作为运行时依赖**；旧项目仅作历史参考，基线对比已决策放弃（§14）。
 
 迁移原则：
 
 1. 旧项目打 tag `legacy-baseline`，保持可构建、可运行。
-2. 用旧程序的 `--mode` / `--path` 生成小范围基线数据（DNM/MESH/JPG/BRD）。
+2. 基线数据采集已决策放弃（运行环境受限、旧程序需人工操作），验收以规范、契约与属性测试为准。
 3. 新项目按“纯算法 → 管线 → 平台适配 → 外壳”的顺序迁移。
-4. 使用语义对比验收：包围盒、顶点数、面积、实体数量、像素差等。
-5. 全部兼容测试通过后，旧项目归档，不再双份维护。
+4. 验收口径：作业契约、格式规范（quantized-mesh / DNM / BRD）、几何属性（空外接圆、欧拉特征、确定性）。
+5. Phase 2 完成后旧项目归档，不再双份维护。
 
 详细的迁移说明见 [docs/migration.md](docs/migration.md)。
 
@@ -500,10 +501,10 @@ GeoForge 以 [ZcGisWorker](../ZcGisWorker) 作为行为基线，但**不作为�
 
 | 层级 | 内容 | 状态 |
 | --- | --- | --- |
-| 单元测试 | 错误码、工具、投影、瓦片编号、环、BRD 往返、DNM 往返、quantized-mesh、精确谓词、半边不变量、Delaunay、CDT、LOD 简化、TIN C ABI | 已实现（16 个，另有 `cli.capabilities`） |
+| 单元测试 | 错误码、工具、投影、瓦片编号、环、BRD 往返、DNM 往返、quantized-mesh、精确谓词、半边不变量、Delaunay、CDT、LOD 简化、孔洞 / 断裂线管线、重试契约、TIN C ABI | 已实现（17 个，另有 `cli.capabilities`） |
 | 构网属性测试 | 空外接圆、约束恢复、质量优化、qmesh 编解码、简化拓扑校验 | 已实现 |
 | 集成测试 | 小区域离线端到端：合成瓦片 → `ExportMesh` → 解码校验 → `CutMesh` 子区域；`ExportDnm` / `DownloadBrd`（本地 GeoJSON）/ `ExportImage` / `CutImage`，含取消 / 瓦片失败 / 非法区域 | 已实现（`unit.pipeline`、`unit.pipeline_extras`，不访问网络） |
-| 兼容测试 | 作业契约、基线清单、指标容差 / 回归 | 框架已实现（4 个），旧项目基线数据 0/4 |
+| 兼容测试 | 作业契约、基线清单结构、指标容差 / 回归 | 框架已实现（4 个）；旧项目基线采集已决策放弃，按规范验收 |
 | 服务测试 | 作业提交、进度订阅、取消、产物下载 | 未实现（当前仅 TIN 测试台） |
 | 前端回归 | 区域绘制、任务配置、结果预览 | 未实现（当前仅 Canvas TIN 测试台） |
 
@@ -526,13 +527,13 @@ GeoForge 以 [ZcGisWorker](../ZcGisWorker) 作为行为基线，但**不作为�
 
 ## 14. 路线图
 
-### Phase 0：契约与基线（已完成，基线采集延后）
+### Phase 0：契约与基线（已完成）
 
 - 固化作业 JSON、错误码、产物布局 —— 完成，由 `compat.contract` 与 `unit.error_codes` 守护；
 - 建立兼容测试框架 —— 完成，由 `compat.metrics.tolerance`、`compat.metrics.regression`、`compat.baseline` 守护；
-- 采集旧项目基线数据 —— **延后为 Phase 2 前置项**，当前 0/4。
+- 采集旧项目基线数据 —— **已决策放弃**（见下），验收改为按规范与属性测试。
 
-> 决策记录：基线采集受运行环境限制（天地图经系统代理返回 418、谷歌必须走代理），与代码能力无关。兼容验收不阻塞 Phase 1；进入 Phase 2「与旧项目做语义对比」之前，必须先完成 4 个用例采集，或明确改为「按规范验收、放弃兼容对齐」。
+> 决策记录（Phase 2 收尾定稿）：基线采集受运行环境限制（天地图经系统代理返回 418、谷歌必须走代理、旧程序 `--mode` 仅预填界面需人工点击），投入产出比低，正式放弃。兼容验收以作业契约、格式规范与几何属性测试为准；`fixtures/baseline/` 清单保留存档（已标记弃用），`tests/tin_oracle/` 对照夹具保持默认跳过。
 
 ### Phase 1：纯算法内核（已完成）
 
@@ -555,12 +556,14 @@ GeoForge 以 [ZcGisWorker](../ZcGisWorker) 作为行为基线，但**不作为�
 - `geoforge_tin_capi`：JSON 字符串进出的 C ABI（版本 / 三角化 / 简化 / 释放）；
 - `geoforge` CLI 真实执行、`--capabilities`、作业目录 / 事件 / 结果写出；
 - `ExportDnm`（DNM v1）、`DownloadBrd`（Overpass / 本地 GeoJSON）、`ExportImage` / `CutImage`（GDAL 下载 / 拼接 / 重投影 / 裁切）；
+- 孔洞 / 断裂线端到端管线：作业契约 `holes` / `breaklines`，边界加密 → CDT 约束 → 域外裁剪，含取消检查点；
+- 下载重试：作业级 `retry` 参数，地形 / 影像 / BRD 下载指数退避（网络错误与 429 / 5xx 可重试，其余 4xx 直接失败）；
+- 性能基准：`bench.cdt` 1 万点约束构网基准（耗时与峰值内存，`LABELS=benchmark`；实测数据见 §5.7）；
 - 离线端到端集成测试、DNM 往返测试与 TIN C ABI 测试。
 
 未完成：
 
-- 与旧项目的语义对比（依赖 4/4 基线采集）；
-- 孔洞 / 断裂线端到端管线、Eicad DNM 适配器。
+- Eicad DNM 适配器（`GEOFORGE_WITH_EICAD`，Windows 可选）。
 
 ### Phase 3：服务化（未开始）
 
@@ -619,12 +622,12 @@ GeoForge 以 [ZcGisWorker](../ZcGisWorker) 作为行为基线，但**不作为�
 已提供：
 
 - [docs/job-schema.md](docs/job-schema.md)：作业 JSON Schema 与 `mesh` 参数
-- [docs/migration.md](docs/migration.md)：从 ZcGisWorker 迁移与基线采集
+- [docs/architecture.md](docs/architecture.md)：分层与接口设计
+- [docs/terrain-engine.md](docs/terrain-engine.md)：半边拓扑、Delaunay 构网与 MESH 编码细节
+- [docs/data-formats.md](docs/data-formats.md)：DNM/MESH/BRD 格式说明
+- [docs/migration.md](docs/migration.md)：从 ZcGisWorker 迁移（基线采集已决策放弃，见 §14）
 - [docs/dependencies.md](docs/dependencies.md)：第三方依赖与版本策略
 
 待补：
 
-- `docs/architecture.md`：分层与接口设计
-- `docs/terrain-engine.md`：半边拓扑、Delaunay 构网与 MESH 编码细节
-- `docs/data-formats.md`：DNM/MESH/BRD 格式说明
-- `docs/deployment.md`：本地服务与远程部署
+- `docs/deployment.md`：本地服务与远程部署（Phase 3）

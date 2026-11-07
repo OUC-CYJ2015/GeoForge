@@ -24,7 +24,8 @@ std::unique_ptr<terrain::ITileFetcher> makeFetcher(job::JobContext& ctx,
     std::string cacheDir = ctx.config().cacheDir;
     if (cacheDir.empty())
         cacheDir = (std::filesystem::path(ctx.tempDir()) / "tiles").string();
-    return terrain::makeHttpTileFetcher(deps.cesiumAssetId, cacheDir, deps.terrainVersion);
+    return terrain::makeHttpTileFetcher(deps.cesiumAssetId, cacheDir,
+                                        deps.terrainVersion, ctx.job().retry);
 }
 
 } // namespace
@@ -54,6 +55,14 @@ geoforge_error_code buildTerrainMesh(job::JobContext& ctx, const PipelineDeps& d
 
     if (validateRegion(job, region, msg) != GEOFORGE_OK)
         return GEOFORGE_E_REGION;
+
+    // 孔洞/断裂线（WGS84）校验：断裂线仅在 keepBreaklines 时参与构网。
+    std::vector<std::vector<Vec2>> holeRings;
+    std::vector<std::vector<Vec2>> breaklineLines;
+    const geoforge_error_code constraintCode =
+        validateHolesAndBreaklines(job, region, holeRings, breaklineLines, msg);
+    if (constraintCode != GEOFORGE_OK)
+        return constraintCode;
 
     // ---- enumerate ----
     ctx.progress(0.05, "枚举地形瓦片", "enumerate");
@@ -169,8 +178,29 @@ geoforge_error_code buildTerrainMesh(job::JobContext& ctx, const PipelineDeps& d
     if (boundaryCode != GEOFORGE_OK)
         return boundaryCode;
 
+    // ---- project holes / breaklines ----
+    std::vector<tin::Polyline> holes;
+    std::vector<tin::Polyline> breaklines;
+    if (!holeRings.empty()) {
+        ctx.progress(0.51, "投影并加密孔洞环", "project/holes");
+        const geoforge_error_code code = projectAndDensifyPolylines(
+            projection, holeRings, samples, job.mesh.maxEdgeMeters, true, samples,
+            holes, ctx.cancelFlag(), msg);
+        if (code != GEOFORGE_OK)
+            return code;
+    }
+    if (job.mesh.keepBreaklines && !breaklineLines.empty()) {
+        ctx.progress(0.53, "投影并加密断裂线", "project/breaklines");
+        const geoforge_error_code code = projectAndDensifyPolylines(
+            projection, breaklineLines, samples, job.mesh.maxEdgeMeters, false, samples,
+            breaklines, ctx.cancelFlag(), msg);
+        if (code != GEOFORGE_OK)
+            return code;
+    }
+
     // ---- cdt / simplify ----
     return triangulateAndSimplify(ctx, std::move(samples), std::move(outerLoop),
+                                  std::move(holes), std::move(breaklines),
                                   job.mesh, mesh, msg);
 }
 

@@ -2,6 +2,7 @@
 #include "geoforge/dnm/dnm.h"
 #include "geoforge/imagery/tile_fetcher.h"
 #include "geoforge/job/job_context.h"
+#include "geoforge/job/job_parser.h"
 #include "geoforge/job/job_types.h"
 #include "geoforge/job/runtime_config.h"
 #include "geoforge/pipeline/job_result.h"
@@ -351,6 +352,31 @@ int main()
         check(openRasterSize(root / cut.output, cutWidth, cutHeight) == 0,
               "CutImage artifact opens");
         check(cutWidth > 0 && cutHeight > 0, "CutImage artifact has pixels");
+    }
+
+    // ---- 5. retry 解析/序列化往返 ----
+    {
+        // 缺省为 2
+        const auto [jobDefault, errDefault] = geoforge::job::parseJobJson(
+            "{\"type\":\"ExportMesh\",\"output\":\"o.dnm\","
+            "\"region\":[[116.9,39.9],[117.1,39.9],[117.1,40.1]]}");
+        check(errDefault.empty(), "retry 缺省作业解析成功");
+        check(jobDefault.retry == 2, "retry 缺省为 2");
+
+        // 显式 retry=0（不重试）
+        const auto [jobZero, errZero] = geoforge::job::parseJobJson(
+            "{\"type\":\"ExportMesh\",\"output\":\"o.dnm\",\"retry\":0,"
+            "\"region\":[[116.9,39.9],[117.1,39.9],[117.1,40.1]]}");
+        check(errZero.empty(), "retry=0 作业解析成功");
+        check(jobZero.retry == 0, "retry=0 解析正确");
+
+        // 序列化 → 再解析往返保持
+        NormalizedJob jobRt = makeJob(JobType::ExportMesh);
+        jobRt.retry = 4;
+        const auto [jobBack, errBack] =
+            geoforge::job::parseJobJson(geoforge::job::jobToJsonText(jobRt));
+        check(errBack.empty(), "retry 往返再解析成功");
+        check(jobBack.retry == 4, "retry 序列化往返保持");
     }
 
     fs::remove_all(root, ec);

@@ -49,8 +49,10 @@ std::string buildCesiumTerrainUrl(std::uint32_t assetId, std::uint32_t level,
 
 // Creates an HTTP-backed fetcher that caches tiles as individual files under `cacheDir`.
 // Tiles already present on disk skip the HTTP round-trip entirely.
+// `retry` 为失败后的重试次数（0 = 不重试，内部钳制到 5）；仅网络错误或 429/5xx 会重试。
 std::unique_ptr<ITileFetcher> makeHttpTileFetcher(std::uint32_t assetId,
                                                   const std::string& cacheDir,
-                                                  const std::string& version = "1.0");
+                                                  const std::string& version = "1.0",
+                                                  std::uint32_t retry = 0);
 
 }  // namespace geoforge::terrain

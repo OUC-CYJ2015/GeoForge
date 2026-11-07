@@ -116,9 +116,10 @@ JobResult runCutMesh(job::JobContext& ctx, const PipelineDeps& deps)
         return fail(ctx, boundaryCode, message, "project");
 
     // ---- cdt / simplify ----
+    // CutMesh 不接收孔洞/断裂线（契约限定 ExportMesh / ExportDnm）。
     tin::HalfEdgeMesh mesh;
     const geoforge_error_code meshCode = triangulateAndSimplify(
-        ctx, std::move(samples), std::move(outerLoop), job.mesh, mesh, message);
+        ctx, std::move(samples), std::move(outerLoop), {}, {}, job.mesh, mesh, message);
     if (meshCode != GEOFORGE_OK)
         return fail(ctx, meshCode, message, "cdt");
 

@@ -140,6 +140,65 @@ private:
     std::vector<std::vector<std::uint32_t>> cells_;
 };
 
+// 已投影折线按 maxEdgeMeters 加密：点追加到 points、索引追加到 indices，高程取最近采样点。
+// closed=true 按环处理（末段回到首点，不重复追加首点）；false 追加折线终点。
+// what 为错误消息中的对象名（边界/孔洞/断裂线）。
+geoforge_error_code densifyProjectedLine(
+    const std::vector<tin::Point>& projected, bool closed, double maxEdgeMeters,
+    const ZedIndex& zIndex, std::vector<tin::Point>& points,
+    std::vector<std::uint32_t>& indices, const char* what,
+    const std::atomic<bool>* cancel, std::string& msg)
+{
+    const std::size_t n = projected.size();
+    const std::size_t edgeCount = closed ? n : n - 1;
+    for (std::size_t i = 0; i < edgeCount; ++i) {
+        if (cancel && cancel->load()) {
+            msg = "已取消";
+            return GEOFORGE_E_CANCELLED;
+        }
+        const tin::Point& a = projected[i];
+        const tin::Point& b = projected[(i + 1) % n];
+        const double dx = b.x - a.x;
+        const double dy = b.y - a.y;
+        const double len = std::hypot(dx, dy);
+
+        std::size_t segments = 1;
+        if (maxEdgeMeters > 0.0 && len > 0.0) {
+            const double wanted = std::ceil(len / maxEdgeMeters);
+            segments = static_cast<std::size_t>(std::max(1.0, wanted));
+            segments = std::min<std::size_t>(segments, 100000);
+        }
+
+        for (std::size_t k = 0; k < segments; ++k) {
+            const double t = static_cast<double>(k) / static_cast<double>(segments);
+            tin::Point p;
+            p.x = a.x + dx * t;
+            p.y = a.y + dy * t;
+            p.z = zIndex.nearest(p.x, p.y);
+            p.flags = 0;
+            indices.push_back(static_cast<std::uint32_t>(points.size()));
+            points.push_back(p);
+            if (points.size() > kMaxPoints) {
+                msg = std::string(what) + "加密后点数超过上限 " + std::to_string(kMaxPoints);
+                return GEOFORGE_E_ARGUMENT;
+            }
+        }
+    }
+    if (!closed) {
+        // 开放折线：最后一条边的终点尚未追加。
+        tin::Point p = projected[n - 1];
+        p.z = zIndex.nearest(p.x, p.y);
+        p.flags = 0;
+        indices.push_back(static_cast<std::uint32_t>(points.size()));
+        points.push_back(p);
+        if (points.size() > kMaxPoints) {
+            msg = std::string(what) + "加密后点数超过上限 " + std::to_string(kMaxPoints);
+            return GEOFORGE_E_ARGUMENT;
+        }
+    }
+    return GEOFORGE_OK;
+}
+
 } // namespace
 
 std::uint64_t lonLatKey(double lon, double lat)
@@ -337,39 +396,130 @@ geoforge_error_code projectAndDensifyBoundary(
     outerLoop.indices.reserve(n * 2);
     outerLoop.attribute = 0;
     outerLoop.closed = true;
+    return densifyProjectedLine(projected, true, maxEdgeMeters, zIndex, points,
+                                outerLoop.indices, "边界", cancel, msg);
+}
 
-    for (std::size_t i = 0; i < n; ++i) {
-        if (cancel && cancel->load()) {
-            msg = "已取消";
-            return GEOFORGE_E_CANCELLED;
+geoforge_error_code validateHolesAndBreaklines(
+    const job::NormalizedJob& job, const RegionInfo& region,
+    std::vector<std::vector<Vec2>>& holesOut,
+    std::vector<std::vector<Vec2>>& breaklinesOut, std::string& msg)
+{
+    holesOut.clear();
+    breaklinesOut.clear();
+
+    for (std::size_t h = 0; h < job.holes.size(); ++h) {
+        const auto& src = job.holes[h];
+        const std::string label = "holes[" + std::to_string(h) + "]";
+        std::vector<Vec2> ring;
+        ring.reserve(src.size());
+        for (const auto& p : src) {
+            if (p.size() < 2 || !std::isfinite(p[0]) || !std::isfinite(p[1])) {
+                msg = label + " 点必须是有限的 [lon, lat]";
+                return GEOFORGE_E_REGION;
+            }
+            ring.push_back(Vec2{p[0], p[1]});
         }
-        const tin::Point& a = projected[i];
-        const tin::Point& b = projected[(i + 1) % n];
-        const double dx = b.x - a.x;
-        const double dy = b.y - a.y;
-        const double len = std::hypot(dx, dy);
-
-        std::size_t segments = 1;
-        if (maxEdgeMeters > 0.0 && len > 0.0) {
-            const double wanted = std::ceil(len / maxEdgeMeters);
-            segments = static_cast<std::size_t>(std::max(1.0, wanted));
-            segments = std::min<std::size_t>(segments, 100000);
+        dedupeRing(ring, 0.0);
+        if (ring.size() < 3) {
+            msg = label + " 至少需要 3 个唯一点";
+            return GEOFORGE_E_REGION;
         }
-
-        for (std::size_t k = 0; k < segments; ++k) {
-            const double t = static_cast<double>(k) / static_cast<double>(segments);
-            tin::Point p;
-            p.x = a.x + dx * t;
-            p.y = a.y + dy * t;
-            p.z = zIndex.nearest(p.x, p.y);
-            p.flags = 0;
-            outerLoop.indices.push_back(static_cast<std::uint32_t>(points.size()));
-            points.push_back(p);
-            if (points.size() > kMaxPoints) {
-                msg = "边界加密后点数超过上限 " + std::to_string(kMaxPoints);
-                return GEOFORGE_E_ARGUMENT;
+        closeRing(ring);
+        if (ringSelfIntersects(ring)) {
+            msg = label + " 自交";
+            return GEOFORGE_E_REGION;
+        }
+        if (std::fabs(ringSignedArea(ring)) < 1e-12) {
+            msg = label + " 面积为零";
+            return GEOFORGE_E_REGION;
+        }
+        // 孔洞所有顶点必须落在 region 内（边界上允许）。
+        for (std::size_t i = 0; i + 1 < ring.size(); ++i) {
+            if (!pointInRing(region.ring, ring[i])) {
+                msg = label + " 顶点落在 region 之外";
+                return GEOFORGE_E_REGION;
             }
         }
+        holesOut.push_back(std::move(ring));
+    }
+
+    // keepBreaklines=false 时断裂线整体忽略：不校验、不参与构网。
+    if (!job.mesh.keepBreaklines)
+        return GEOFORGE_OK;
+
+    for (std::size_t b = 0; b < job.breaklines.size(); ++b) {
+        const auto& src = job.breaklines[b];
+        const std::string label = "breaklines[" + std::to_string(b) + "]";
+        std::vector<Vec2> line;
+        line.reserve(src.size());
+        for (const auto& p : src) {
+            if (p.size() < 2 || !std::isfinite(p[0]) || !std::isfinite(p[1])) {
+                msg = label + " 点必须是有限的 [lon, lat]";
+                return GEOFORGE_E_REGION;
+            }
+            line.push_back(Vec2{p[0], p[1]});
+        }
+        dedupeRing(line, 0.0);
+        if (line.size() < 2) {
+            msg = label + " 至少需要 2 个唯一点";
+            return GEOFORGE_E_REGION;
+        }
+        if (polylineSelfIntersects(line)) {
+            msg = label + " 自交";
+            return GEOFORGE_E_REGION;
+        }
+        breaklinesOut.push_back(std::move(line));
+    }
+    return GEOFORGE_OK;
+}
+
+geoforge_error_code projectAndDensifyPolylines(
+    terrain::ProjectionContext& pctx, const std::vector<std::vector<Vec2>>& lines,
+    const std::vector<tin::Point>& samples, double maxEdgeMeters, bool closed,
+    std::vector<tin::Point>& points, std::vector<tin::Polyline>& outPolylines,
+    const std::atomic<bool>* cancel, std::string& msg)
+{
+    outPolylines.clear();
+    if (lines.empty())
+        return GEOFORGE_OK;
+    if (samples.empty()) {
+        msg = "没有可用于孔洞/断裂线插值的采样点";
+        return GEOFORGE_E_DATA;
+    }
+
+    const ZedIndex zIndex(samples);
+    const char* what = closed ? "孔洞" : "断裂线";
+    outPolylines.reserve(lines.size());
+
+    for (const auto& line : lines) {
+        // 闭合环末点重复首点，唯一顶点数为 size-1。
+        const std::size_t n = closed ? line.size() - 1 : line.size();
+        if (n < 2) {
+            msg = std::string(what) + "顶点数不足";
+            return GEOFORGE_E_REGION;
+        }
+
+        std::vector<tin::Point> projected;
+        projected.reserve(n);
+        for (std::size_t i = 0; i < n; ++i)
+            projected.push_back(tin::Point{line[i].x, line[i].y, 0.0, 0u});
+        const auto failed = terrain::forwardPoints(pctx, projected);
+        if (failed.first != 0) {
+            msg = std::string(what) + "投影失败（" + std::to_string(failed.first) + " 个点）";
+            return GEOFORGE_E_CRS;
+        }
+
+        tin::Polyline poly;
+        poly.attribute = 0;
+        poly.closed = closed;
+        poly.indices.reserve(n * 2);
+        const geoforge_error_code code =
+            densifyProjectedLine(projected, closed, maxEdgeMeters, zIndex, points,
+                                 poly.indices, what, cancel, msg);
+        if (code != GEOFORGE_OK)
+            return code;
+        outPolylines.push_back(std::move(poly));
     }
     return GEOFORGE_OK;
 }
@@ -377,13 +527,18 @@ geoforge_error_code projectAndDensifyBoundary(
 geoforge_error_code triangulateAndSimplify(job::JobContext& ctx,
                                            std::vector<tin::Point> points,
                                            tin::Polyline outerLoop,
+                                           std::vector<tin::Polyline> holes,
+                                           std::vector<tin::Polyline> breaklines,
                                            const job::MeshParams& params,
                                            tin::HalfEdgeMesh& mesh,
                                            std::string& msg)
 {
+    const bool hasConstraints = !holes.empty() || !breaklines.empty();
     tin::CdtInput input;
     input.points = std::move(points);
     input.outerLoop = std::move(outerLoop);
+    input.holes = std::move(holes);
+    input.breaklines = std::move(breaklines);
 
     tin::CdtOptions options;
     options.clipOutsideOuterLoop = true;
@@ -404,7 +559,10 @@ geoforge_error_code triangulateAndSimplify(job::JobContext& ctx,
         return GEOFORGE_E_CANCELLED;
     }
     if (result.mesh.faceCount() == 0) {
-        msg = "构网结果为空（区域可能落在数据覆盖范围之外）";
+        msg = "构网结果为空（区域可能落在数据覆盖范围之外";
+        if (hasConstraints)
+            msg += "，或孔洞/断裂线几何无效（自交、与环或其他约束接触/相交）";
+        msg += "）";
         return GEOFORGE_E_DATA;
     }
     std::string validateErr;

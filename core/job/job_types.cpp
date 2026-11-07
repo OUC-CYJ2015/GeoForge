@@ -74,6 +74,8 @@ void to_json(nlohmann::json& j, const NormalizedJob& job) {
         {"output", job.output},
         {"input", job.input},
         {"region", job.region},
+        {"holes", job.holes},
+        {"breaklines", job.breaklines},
         {"crs", job.crs},
         {"centralMeridian", job.centralMeridian},
         {"demLevel", job.demLevel},
@@ -83,6 +85,7 @@ void to_json(nlohmann::json& j, const NormalizedJob& job) {
         {"featureType", job.featureType},
         {"threads", job.threads},
         {"useCache", job.useCache},
+        {"retry", job.retry},
         {"mesh", job.mesh}
     };
 }

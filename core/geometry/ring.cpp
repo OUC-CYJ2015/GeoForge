@@ -84,6 +84,9 @@ bool pointInRing(const std::vector<Vec2>& ring, Vec2 p)
     for (std::size_t i = 0; i < n; ++i) {
         const Vec2& a = ring[i];
         const Vec2& b = ring[(i + 1) % n];
+        // 显式闭合环的末段（首点 == 尾点）为零长度段，须跳过，
+        // 否则 pointOnSegment 退化对任意点返回 true。
+        if (a.x == b.x && a.y == b.y) continue;
         if (pointOnSegment(a, b, p)) return true;
         // 向 +x 方向射线穿越计数。
         if ((a.y > p.y) != (b.y > p.y)) {
@@ -110,6 +113,26 @@ bool ringSelfIntersects(const std::vector<Vec2>& ring)
             if (i == 0 && j == n - 1) continue;
             const Vec2& b1 = ring[j];
             const Vec2& b2 = ring[(j + 1) % n];
+            if (segmentsIntersect(a1, a2, b1, b2)) return true;
+        }
+    }
+    return false;
+}
+
+bool polylineSelfIntersects(const std::vector<Vec2>& line)
+{
+    const std::size_t n = line.size();
+    if (n < 4) return false;  // 少于 3 段不可能存在非相邻段
+
+    const std::size_t segCount = n - 1;
+    for (std::size_t i = 0; i < segCount; ++i) {
+        const Vec2& a1 = line[i];
+        const Vec2& a2 = line[i + 1];
+        for (std::size_t j = i + 1; j < segCount; ++j) {
+            // 相邻段共享端点，跳过；开放折线无首尾环绕段。
+            if (j == i + 1) continue;
+            const Vec2& b1 = line[j];
+            const Vec2& b2 = line[j + 1];
             if (segmentsIntersect(a1, a2, b1, b2)) return true;
         }
     }

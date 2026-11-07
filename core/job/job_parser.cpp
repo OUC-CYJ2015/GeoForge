@@ -49,7 +49,38 @@ std::pair<NormalizedJob, std::string> parseJobJson(const std::string& jsonText) 
             job.region.pop_back();
         if (job.region.size() < 3)
             return {job, "region 点数（去重后）不足 3"};
-        
+
+        // holes / breaklines（可选，仅 ExportMesh / ExportDnm 使用）
+        auto parsePolylines = [&](const char* name, std::size_t minPoints,
+                                  std::vector<std::vector<std::vector<double>>>& out) -> std::string {
+            if (!j.contains(name))
+                return "";
+            const auto& arr = j[name];
+            if (!arr.is_array())
+                return std::string(name) + " 必须是数组";
+            for (const auto& line : arr) {
+                if (!line.is_array())
+                    return std::string(name) + " 元素必须是点数组";
+                std::vector<std::vector<double>> pts;
+                for (const auto& pt : line) {
+                    if (!pt.is_array() || pt.size() < 2)
+                        return std::string(name) + " 点格式错误";
+                    pts.push_back({pt[0].get<double>(), pt[1].get<double>()});
+                }
+                // 去除闭合重复首点后再判定点数
+                while (pts.size() > 1 && pts.front()[0] == pts.back()[0] && pts.front()[1] == pts.back()[1])
+                    pts.pop_back();
+                if (pts.size() < minPoints)
+                    return std::string(name) + " 单条点数不足 " + std::to_string(minPoints);
+                out.push_back(std::move(pts));
+            }
+            return "";
+        };
+        if (std::string err = parsePolylines("holes", 3, job.holes); !err.empty())
+            return {job, err};
+        if (std::string err = parsePolylines("breaklines", 2, job.breaklines); !err.empty())
+            return {job, err};
+
         // input (CutMesh / CutImage)
         if (j.contains("input") && j["input"].is_string())
             job.input = j["input"].get<std::string>();
@@ -82,11 +113,13 @@ std::pair<NormalizedJob, std::string> parseJobJson(const std::string& jsonText) 
         if (j.contains("featureType") && j["featureType"].is_string())
             job.featureType = j["featureType"].get<std::string>();
         
-        // threads / useCache
+        // threads / useCache / retry
         if (j.contains("threads") && j["threads"].is_number())
             job.threads = j["threads"].get<std::uint32_t>();
         if (j.contains("useCache") && j["useCache"].is_boolean())
             job.useCache = j["useCache"].get<bool>();
+        if (j.contains("retry") && j["retry"].is_number())
+            job.retry = j["retry"].get<std::uint32_t>();
         
         // mesh (optional)
         if (j.contains("mesh") && j["mesh"].is_object()) {

@@ -4,11 +4,14 @@
 
 #include <httplib.h>
 
+#include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace geoforge::terrain {
 
@@ -119,11 +122,32 @@ SplitUrl splitUrl(const std::string& url)
     return out;
 }
 
+// 指数退避毫秒数：200ms 起逐次翻倍，上限 3.2s。
+std::uint32_t backoffMs(std::uint32_t attempt)
+{
+    return 200u << std::min(attempt, 4u);
+}
+
+// 分片 sleep（50ms 一片）以便及时响应取消；返回 false 表示已取消。
+bool sleepWithCancel(std::uint32_t ms, const std::atomic<bool>* cancel)
+{
+    std::uint32_t waited = 0;
+    while (waited < ms) {
+        if (cancel && cancel->load())
+            return false;
+        const std::uint32_t step = std::min(50u, ms - waited);
+        std::this_thread::sleep_for(std::chrono::milliseconds(step));
+        waited += step;
+    }
+    return true;
+}
+
 class HttpTileFetcher final : public ITileFetcher {
 public:
-    HttpTileFetcher(std::uint32_t assetId, std::string cacheDir, std::string version)
+    HttpTileFetcher(std::uint32_t assetId, std::string cacheDir, std::string version,
+                    std::uint32_t retry)
         : assetId_(assetId), cacheDir_(std::move(cacheDir)),
-          version_(std::move(version)) {}
+          version_(std::move(version)), retry_(std::min(retry, 5u)) {}
 
     std::optional<std::vector<std::uint8_t>> fetch(
         std::uint32_t level, std::uint32_t x, std::uint32_t y,
@@ -144,13 +168,23 @@ public:
         const std::string url = buildCesiumTerrainUrl(assetId_, level, x, y, version_);
         auto [host, path] = splitUrl(url);
 
-        httplib::Client cli("https://" + host);
-        cli.set_connection_timeout(10);
-        cli.set_read_timeout(30);
-        auto res = cli.Get(path);
-
-        if (!res || res->status != 200)
-            return std::nullopt;
+        // 失败重试：仅网络错误或 429/5xx 可重试，其余 4xx 直接失败。
+        httplib::Result res;
+        for (std::uint32_t attempt = 0;; ++attempt) {
+            if (cancel && cancel->load())
+                return std::nullopt;
+            httplib::Client cli("https://" + host);
+            cli.set_connection_timeout(10);
+            cli.set_read_timeout(30);
+            res = cli.Get(path);
+            if (res && res->status == 200)
+                break;
+            const bool retryable = !res || res->status == 429 || res->status >= 500;
+            if (!retryable || attempt >= retry_)
+                return std::nullopt;
+            if (!sleepWithCancel(backoffMs(attempt), cancel))
+                return std::nullopt;
+        }
 
         if (cancel && cancel->load())
             return std::nullopt;
@@ -164,15 +198,17 @@ private:
     std::uint32_t assetId_;
     std::string cacheDir_;
     std::string version_;
+    std::uint32_t retry_ = 0;
 };
 
 }  // namespace
 
 std::unique_ptr<ITileFetcher> makeHttpTileFetcher(std::uint32_t assetId,
                                                   const std::string& cacheDir,
-                                                  const std::string& version)
+                                                  const std::string& version,
+                                                  std::uint32_t retry)
 {
-    return std::make_unique<HttpTileFetcher>(assetId, cacheDir, version);
+    return std::make_unique<HttpTileFetcher>(assetId, cacheDir, version, retry);
 }
 
 }  // namespace geoforge::terrain

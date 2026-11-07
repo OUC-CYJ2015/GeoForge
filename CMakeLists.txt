@@ -52,6 +52,7 @@ if(GEOFORGE_BUILD_TESTS)
   add_subdirectory(tests/unit)
   add_subdirectory(tests/compat)
   add_subdirectory(tests/tin_oracle)
+  add_subdirectory(tests/benchmark)
 endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Packaging.cmake)

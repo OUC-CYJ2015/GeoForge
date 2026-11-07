@@ -22,6 +22,9 @@
 | `featureType` | string | 条件 | — | 矢量要素：`Building` / `Water`，仅 `DownloadBrd` 需要 |
 | `threads` | integer | 否 | 4 | 并发线程数，`1`～`64` |
 | `useCache` | boolean | 否 | `true` | 是否复用瓦片缓存 |
+| `retry` | integer | 否 | 2 | 瓦片 / 矢量下载失败后的重试次数（指数退避），`0`～`10`，0 表示不重试 |
+| `holes` | array | 否 | — | 孔洞环数组，见 §4.2；仅 `ExportMesh` / `ExportDnm` 使用 |
+| `breaklines` | array | 否 | — | 断裂线折线数组，见 §4.2；仅 `ExportMesh` / `ExportDnm` 使用 |
 | `mesh` | object | 否 | 见 §4.1 | 构网参数，`ExportMesh` / `CutMesh` / `ExportDnm` 使用 |
 
 `region` 是**有序闭环**：点序即多边形顶点顺序，允许重复首点闭合。跨 180° 经线的区域暂不支持。
@@ -93,9 +96,33 @@
 | `keepBreaklines` | boolean | `true` | — | 是否保留水系 / 道路等断裂线 |
 | `quantizeBits` | integer | `15` | `1`～`15` | quantized-mesh 顶点量化位数 |
 
-> 当前 `mesh` 参数已完成解析并随作业模型持久化；`minAngleDeg` / `maxEdgeMeters` 已用于质量优化，`maxErrorMeters` 已接入 LOD 边收缩简化，`keepBreaklines` 与 `quantizeBits` 尚未接入作业管线（quantized-mesh 编码当前固定 15 位）。
+> 当前 `mesh` 参数已完成解析并随作业模型持久化；`minAngleDeg` / `maxEdgeMeters` 已用于质量优化，`maxErrorMeters` 已接入 LOD 边收缩简化，`keepBreaklines` 控制 `breaklines` 是否进入构网（见 §4.2）；`quantizeBits` 尚未接入作业管线（quantized-mesh 编码当前固定 15 位）。
 >
 > `ExportMesh` 写出的 quantized-mesh 追加了两条扩展：顶点法线扩展与自定义 `0x47` 经纬度边界扩展（32 字节小端 f64：`minLon, maxLon, minLat, maxLat`）。`CutMesh` 依赖 `0x47` 反量化输入瓦片；缺失或长度不符时返回 `Data`。
+
+### 4.2 孔洞 `holes` 与断裂线 `breaklines`
+
+`holes` / `breaklines` 为 Phase 2 追加的可选顶层数组，仅 `ExportMesh` / `ExportDnm` 两条构网管线使用，其余作业类型忽略：
+
+```json
+{
+  "type": "ExportMesh",
+  "output": "workspace/job-002/output.mesh",
+  "region": [[116.10, 39.90], [116.50, 39.90], [116.50, 40.20], [116.10, 40.20]],
+  "demLevel": 14,
+  "holes": [
+    [[116.20, 40.00], [116.25, 40.00], [116.25, 40.05], [116.20, 40.05]]
+  ],
+  "breaklines": [
+    [[116.12, 39.95], [116.30, 40.02], [116.48, 40.15]]
+  ]
+}
+```
+
+- 坐标为 WGS84 经纬度 `[lon, lat]`，与 `region` 一致；孔洞每环至少 3 点（闭合首点可省略），断裂线每条至少 2 点。
+- 几何约束：孔洞顶点必须落在 `region` 内；孔洞环不得自交，环与环、环与外边界不得相交或接触；断裂线不得自交，与环或其它断裂线相交会被拒绝（恰好一个公共端点除外）。违反约束返回 `Region` 或 `Data` 错误。
+- 管线行为：孔洞环与断裂线随外边界一起投影并按 `mesh.maxEdgeMeters` 加密，顶点高程取最近采样点；孔洞作为约束环参与 CDT 构网后裁掉内部三角形，断裂线作为约束边保留在网格中。`mesh.keepBreaklines=false` 时 `breaklines` 不进入构网。
+- 取消在加密与构网阶段均生效，取消后不产出半成品。
 
 ## 5. 统一返回
 
