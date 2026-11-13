@@ -3,17 +3,61 @@
 #include "geoforge/terrain/tile_fetcher.h"
 
 #include <httplib.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
 
+using nlohmann::json;
+
 namespace geoforge::terrain {
+
+// Cesium Ion endpoint 解析结果
+struct ResolvedEndpoint {
+    std::string baseUrl;       // 如 https://assets.ion.cesium.com/.../v1.2/
+    std::string accessToken;   // 临时 asset-level token，用于实际瓦片下载
+    bool valid = false;
+};
+
+// 调 https://api.cesium.com/v1/assets/{assetId}/endpoint?access_token={token}
+// 拿到真正的 CDN base URL + 临时下载 token。
+static ResolvedEndpoint resolveEndpoint(std::uint32_t assetId, const std::string& token)
+{
+    ResolvedEndpoint ep;
+    if (token.empty()) return ep;
+
+    httplib::Client cli("https://api.cesium.com");
+    cli.set_connection_timeout(10);
+    cli.set_read_timeout(15);
+
+    std::ostringstream path;
+    path << "/v1/assets/" << assetId << "/endpoint?access_token=" << token;
+
+    auto res = cli.Get(path.str());
+    if (!res || res->status != 200) return ep;
+
+    try {
+        auto j = json::parse(res->body);
+        if (j.contains("url") && j.contains("accessToken")) {
+            ep.baseUrl = j["url"].get<std::string>();
+            ep.accessToken = j["accessToken"].get<std::string>();
+            // 确保 baseUrl 以 / 结尾
+            if (!ep.baseUrl.empty() && ep.baseUrl.back() != '/')
+                ep.baseUrl += '/';
+            ep.valid = true;
+        }
+    } catch (...) {
+        // JSON 解析失败
+    }
+    return ep;
+}
 
 std::string buildCesiumTerrainUrl(std::uint32_t assetId, std::uint32_t level,
                                   std::uint32_t x, std::uint32_t y,
@@ -151,7 +195,13 @@ public:
                     std::uint32_t retry, std::string token)
         : assetId_(assetId), cacheDir_(std::move(cacheDir)),
           version_(std::move(version)), retry_(std::min(retry, 5u)),
-          token_(std::move(token)) {}
+          token_(std::move(token))
+    {
+        // 启动时解析 Cesium Ion endpoint，拿到 CDN URL + 临时下载 token
+        if (!token_.empty()) {
+            ep_ = resolveEndpoint(assetId_, token_);
+        }
+    }
 
     std::optional<std::vector<std::uint8_t>> fetch(
         std::uint32_t level, std::uint32_t x, std::uint32_t y,
@@ -169,7 +219,16 @@ public:
         if (cancel && cancel->load())
             return std::nullopt;
 
-        const std::string url = buildCesiumTerrainUrl(assetId_, level, x, y, version_, token_);
+        // 构建瓦片 URL：优先用解析出的 CDN endpoint；解析失败就降级走老的 api.cesium.com 路径
+        std::string url;
+        if (ep_.valid) {
+            std::ostringstream oss;
+            oss << ep_.baseUrl << level << "/" << x << "/" << y
+                << ".terrain?access_token=" << ep_.accessToken;
+            url = oss.str();
+        } else {
+            url = buildCesiumTerrainUrl(assetId_, level, x, y, version_, token_);
+        }
         auto [host, path] = splitUrl(url);
 
         // 失败重试：仅网络错误或 429/5xx 可重试，其余 4xx 直接失败。
@@ -204,6 +263,7 @@ private:
     std::string version_;
     std::uint32_t retry_ = 0;
     std::string token_;
+    ResolvedEndpoint ep_;   // Cesium Ion 解析出的 CDN endpoint + 临时 token
 };
 
 }  // namespace

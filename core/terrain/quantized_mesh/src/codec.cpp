@@ -171,14 +171,14 @@ bool decodeIndices(Reader& r, std::size_t indexCount, std::vector<std::uint32_t>
     return true;
 }
 
-bool decodeEdgeIndices(Reader& r, std::vector<std::uint32_t>& out)
+bool decodeEdgeIndices(Reader& r, std::vector<std::uint16_t>& out)
 {
-    std::uint32_t count = 0;
-    if (!r.u32(count)) return false;
-    if (r.remaining() < static_cast<std::size_t>(count) * 4u) return false;
+    std::uint16_t count = 0;
+    if (!r.u16(count)) return false;
+    if (r.remaining() < static_cast<std::size_t>(count) * 2u) return false;
     out.resize(count);
-    for (std::uint32_t i = 0; i < count; ++i) {
-        if (!r.u32(out[i])) return false;
+    for (std::uint16_t i = 0; i < count; ++i) {
+        if (!r.u16(out[i])) return false;
     }
     return true;
 }
@@ -209,16 +209,17 @@ void encodeIndices(Writer& w, const std::vector<std::uint32_t>& indices)
     }
 }
 
-void encodeEdgeIndices(Writer& w, const std::vector<std::uint32_t>& edge)
+void encodeEdgeIndices(Writer& w, const std::vector<std::uint16_t>& edge)
 {
-    w.u32(static_cast<std::uint32_t>(edge.size()));
-    for (std::uint32_t index : edge) w.u32(index);
+    w.u16(static_cast<std::uint16_t>(edge.size()));
+    for (std::uint16_t index : edge) w.u16(index);
 }
 
-bool allIndicesValid(const std::vector<std::uint32_t>& indices, std::size_t vertexCount)
+template <typename IdxT>
+bool allIndicesValid(const std::vector<IdxT>& indices, std::size_t vertexCount)
 {
-    for (std::uint32_t index : indices) {
-        if (index >= vertexCount) return false;
+    for (IdxT index : indices) {
+        if (static_cast<std::size_t>(index) >= vertexCount) return false;
     }
     return true;
 }
