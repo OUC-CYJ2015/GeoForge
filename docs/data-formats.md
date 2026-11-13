@@ -19,7 +19,7 @@ u32     triangleCount
 ```
 
 - 读写：`DnmV1Writer` / `readDnmV1`；格式错误返回 `false` 并写 `err`。
-- 可替换写出器接口 `IDnmWriter`，Eicad 适配器（`GEOFORGE_WITH_EICAD`）可实现同一接口。
+- 可替换写出器接口 `IDnmWriter` 作为扩展点保留；Eicad 适配器已决策不做（README §14）。
 
 ## 2. quantized-mesh-1.0（地形 MESH）
 

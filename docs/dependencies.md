@@ -99,7 +99,7 @@ manifest 模式下依赖安装在仓库内的 `vcpkg_installed/`（已加入 `.g
 
 | 组件 | 排除原因 | 处理方式 |
 | --- | --- | --- |
-| `DnmFileIO2019.dll`、`EiTinMesher8.dll` | 闭源、仅 Windows | 隔离在 `adapters/dnm_eicad`，`GEOFORGE_WITH_EICAD=OFF` 默认关闭，不进入跨平台构建 |
+| `DnmFileIO2019.dll`、`EiTinMesher8.dll` | 闭源、仅 Windows | 不接入：Eicad DNM 适配器已决策不做（README §14）；`GEOFORGE_WITH_EICAD` 保持默认关闭且无实现 |
 | CEF | 旧桌面壳遗留，跨平台后端不需要 | 不迁移；Web 前端独立构建 |
 | Qt | 可选外壳，非核心依赖 | 由 `GEOFORGE_BUILD_QT` 单独控制，使用 Qt 官方安装包而非 vcpkg |
 

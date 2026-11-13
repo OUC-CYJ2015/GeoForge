@@ -64,10 +64,10 @@
 | --- | --- | --- | --- |
 | `ITileFetcher`（地形） | `core/terrain/include/geoforge/terrain/tile_fetcher.h` | `ExportMesh` / `CutMesh` / `ExportDnm` 管线 | `HttpTileFetcher`（Cesium ion，httplib + 文件缓存 + 重试） |
 | `IImageryFetcher`（影像） | `core/imagery/include/geoforge/imagery/tile_fetcher.h` | `ExportImage` / `CutImage` 管线 | `HttpImageryFetcher`（天地图 / 谷歌 / 高德 / ArcGIS / 自定义模板） |
-| `IDnmWriter` | `core/dnm/include/geoforge/dnm/dnm.h` | `ExportDnm` 管线 | `DnmV1Writer`；Eicad 适配器预留 |
+| `IDnmWriter` | `core/dnm/include/geoforge/dnm/dnm.h` | `ExportDnm` 管线 | `DnmV1Writer`；Eicad 适配器已决策不做，接口作为扩展点保留 |
 | 事件 sink | `core/pipeline/include/geoforge/pipeline/event_sink.h` | `JobContext` | CLI 写 `events.jsonl`；服务 / GUI 宿主可替换 |
 | `IProgressSink` | 规划 | — | 当前由事件 sink 兼任 |
-| `ITinMesher` | 规划（adapter） | — | 当前直接链接 `geoforge_tin`；CGAL / Eicad 适配器为可选项 |
+| `ITinMesher` | 规划（adapter） | — | 当前直接链接 `geoforge_tin`；CGAL 对照适配器为可选项，Eicad 适配已取消 |
 | `IImageryAnalyzer` | 远期（AI） | — | — |
 
 运行时资源（`proj.db`、EGM2008、缓存目录、代理、令牌）由 `RuntimeConfig` 注入，禁止硬编码（README §13）。

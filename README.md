@@ -47,7 +47,7 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 | 地形瓦片下载 | Cesium quantized-mesh 等地形源 | 已实现（HTTP + 文件缓存 + 并发批下载 + 管线接入） |
 | 影像瓦片下载 | 天地图、谷歌、高德、ArcGIS、自定义 URL 模板 | 已实现（HTTP + 文件缓存 + 并发批下载 + 管线接入） |
 | 影像拼接 | 按区域拼接、裁切、输出 JPEG/GeoTIFF | 已实现（GDAL 解码 / 镶嵌 / 重投影 / 裁切） |
-| DNM 导出 | 数模写出、网格切分 | 已实现（自有 DNM v1 + `IDnmWriter`；Eicad 适配器未接入） |
+| DNM 导出 | 数模写出、网格切分 | 已实现（自有 DNM v1 + `IDnmWriter`；Eicad 适配器已决策不做，见 §14） |
 | MESH 构网 | 三角网重建、地形网格导出（引擎见 §5） | 已实现（`ExportMesh` / `CutMesh` / `ExportDnm` 端到端） |
 | 三维地形建模 | 半边拓扑 + 增量/约束 Delaunay、质量优化、LOD 简化 | 已实现（半边 / CDT / 质量优化 / 顶点法线 / 边收缩简化） |
 | BRD 导出 | 建筑/水系轮廓读写 | 已实现（BRD v2 读写 + Overpass / 本地 GeoJSON 下载） |
@@ -86,7 +86,7 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 | Web 三维 | CesiumJS | 规划 | 地球、图层、区域绘制 |
 | Web UI | 轻量组件 + 原生 JS | 部分实现 | 任务配置与结果展示（当前仅 Canvas TIN 测试台） |
 | 桌面壳 | Qt 6 + QtWebEngine（可选） | 规划 | 复用 Cesium 页面，替换 CEF |
-| 旧平台适配 | Eicad DnmFileIO / TinMesher | 可选，仅 Windows | DNM/MESH 过渡实现 |
+| 旧平台适配 | Eicad DnmFileIO / TinMesher | 已决策不做 | DNM 走自有 v1 格式；MESH 走内置 CDT |
 | AI 推理 | ONNX Runtime / TensorRT | 远期 | 分割、检测、矢量化 |
 
 > CEF 不再是内核依赖。桌面端如需展示 Web 页面，可由 QtWebEngine 或独立浏览器承载。
@@ -115,7 +115,7 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
                      └──────────┬──────────────┘
                      ┌──────────▼──────────────┐
                      │ adapters                │
-                     │ httplib / Eicad / CGAL  │
+                     │ httplib / CGAL          │
                      │ 文件系统 / 日志 / 数据源 │
                      └─────────────────────────┘
 ```
@@ -142,7 +142,7 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 - **鲁棒**：精确谓词 + 局部坐标归一化，退化输入不崩溃、不产生自交三角形。
 - **确定性**：固定插入顺序、无共享状态，同一输入在同一版本下拓扑完全一致。
 - **可裁剪**：支持任意多边形区域、孔洞、断裂线（水系、道路、陡坎）。
-- **可替换**：构网能力经 `ITinMesher` 注入，内置实现为主，Eicad/CGAL 只作适配器。
+- **可替换**：构网能力经 `ITinMesher` 注入，内置实现为主，CGAL 只作对照适配器。
 - **可取消**：构网与编码阶段检查取消标志，取消后不留下半成品产物。
 
 ### 5.2 数据模型：半边（half-edge）
@@ -242,7 +242,7 @@ SDK 层通过 `ITinMesher` 注入，返回 `MeshResult`：
 | `topology` | 顶点/边/面计数、欧拉特征、边界环数、约束边数 |
 | `quality` | 最小角、最大边长、最大高程误差 |
 
-当前实现直接编入 `geoforge_tin`；`mesher_cgal`（对照）与 `mesher_eicad`（Windows 过渡）仍在规划中。
+当前实现直接编入 `geoforge_tin`；`mesher_cgal`（对照）仍为可选规划，`mesher_eicad` 已随 Eicad 适配取消。
 
 独立引用时不经过作业层，直接调用 `geoforge::tin` / `geoforge::qmesh` 的 API；非 C++ 宿主通过 `geoforge_tin_capi` 的 JSON 字符串接口调用（`geoforge_tin_version` / `geoforge_tin_triangulate` / `geoforge_tin_simplify` / `geoforge_tin_free_string`），输入输出契约见 §5.6 与 [geoforge_tin_c.h](sdk/capi/geoforge_tin_c.h)。
 
@@ -272,7 +272,7 @@ SDK 层通过 `ITinMesher` 注入，返回 `MeshResult`：
 
 接口边界只含两类数据：输入（局部坐标点集、约束边索引对、孔洞环、质量参数）与输出（顶点数组、索引数组、拓扑统计、质量统计）。
 
-构网适配器（`adapters/mesher_cgal` / `adapters/mesher_eicad`）实现同一 `ITinMesher` 接口，由宿主选择，不编入独立模块。
+构网适配器（`adapters/mesher_cgal`）实现同一 `ITinMesher` 接口，由宿主选择，不编入独立模块。
 
 ### 5.7 测试与验收
 
@@ -343,7 +343,7 @@ GeoForge/
 │  ├─ jobs/                 # 作业样例与契约测试输入
 │  └─ results/              # 离线指标样例
 ├─ docs/
-└─ adapters/                # 规划：httplib / CGAL / Eicad 适配器
+└─ adapters/                # 规划：httplib / CGAL 适配器
 ```
 
 ---
@@ -356,7 +356,7 @@ GeoForge/
 - Visual Studio 2019/2022（Windows），或 Clang/GCC（Linux/macOS）
 - vcpkg（manifest 模式），并设置 `VCPKG_ROOT` 环境变量
 - GDAL、PROJ、GeographicLib、Clipper2、OpenSSL、zlib、cpp-httplib、nlohmann/json 由 vcpkg 安装，详见 `docs/dependencies.md`
-- 可选：Qt 6、CesiumJS 前端资源、Eicad SDK（仅 Windows）
+- 可选：Qt 6、CesiumJS 前端资源
 
 ### 构建命令
 
@@ -385,7 +385,7 @@ ctest --test-dir build/standalone -C Release --output-on-failure
 | `GEOFORGE_BUILD_CLI` | ON | 构建命令行程序 |
 | `GEOFORGE_BUILD_SERVICE` | ON | 构建 HTTP 后端 |
 | `GEOFORGE_BUILD_TESTS` | ON | 单元测试与 CTest |
-| `GEOFORGE_WITH_EICAD` | OFF | 启用 Windows Eicad 适配 |
+| `GEOFORGE_WITH_EICAD` | OFF | Eicad 适配开关（已决策不做，保留占位，默认关闭） |
 | `GEOFORGE_WITH_CGAL` | OFF | 启用 CGAL 构网对照实现（见 §5.3） |
 | `GEOFORGE_STANDALONE_ONLY` | OFF | 只构建 `geoforge_tin` / `geoforge_qmesh`，不解析外部依赖 |
 | `GEOFORGE_BUILD_WEB` | OFF | 打包 Web 前端资源 |
@@ -561,9 +561,7 @@ GeoForge 源自 [ZcGisWorker](../ZcGisWorker)，但**不作为运行时依赖**�
 - 性能基准：`bench.cdt` 1 万点约束构网基准（耗时与峰值内存，`LABELS=benchmark`；实测数据见 §5.7）；
 - 离线端到端集成测试、DNM 往返测试与 TIN C ABI 测试。
 
-未完成：
-
-- Eicad DNM 适配器（`GEOFORGE_WITH_EICAD`，Windows 可选）。
+> 范围决策：**Eicad DNM 适配器取消**，不进入 Phase 2 交付范围。DNM 统一使用自有 v1 格式（`IDnmWriter` 作为扩展点保留）；`GEOFORGE_WITH_EICAD` 选项保持默认关闭且无对应实现。原计划中的“孔洞 / 断裂线端到端管线”已完成，Phase 2 无未完成项。
 
 ### Phase 3：服务化（未开始）
 
@@ -592,12 +590,12 @@ GeoForge 源自 [ZcGisWorker](../ZcGisWorker)，但**不作为运行时依赖**�
 
 ## 15. 平台与依赖说明
 
-- **Windows**：当前主要开发与验证平台；Eicad 的 DNM/MESH 适配器尚未接入。
+- **Windows**：当前主要开发与验证平台；Eicad 的 DNM/MESH 适配器已决策不做（§14），不再作为交付项。
 - **Linux/macOS**：内置 TIN 引擎（§5）已支持构网与 MESH 编码；地形瓦片下载与采样已实现；影像下载 / 拼接 / 裁切（GDAL）、BRD 下载（Overpass / 本地 GeoJSON）与 DNM v1 写出均通过跨平台管线实现，不依赖 Eicad。
-- **Eicad**：闭源、Windows-only，是跨平台的主要风险点。必须隔离在 `adapters/`，不得进入 `core`。
+- **Eicad**：闭源、Windows-only，不接入（DNM 适配器已取消）。若未来引入，必须隔离在 `adapters/`，不得进入 `core`。
 - **CEF**：仅属于旧桌面壳，不在 GeoForge 核心依赖中。
 - **外部依赖**：统一由 `vcpkg.json`（manifest 模式）声明，`cmake/Dependencies.cmake` 负责查找与版本校验；不提供系统中已装库的隐式回退，详见 `docs/dependencies.md`。
-- **内部库**：Eicad/DNM 等 Windows-only 组件不进入依赖清单，仅在打开对应适配选项时链接。
+- **内部库**：Eicad/DNM 等 Windows-only 组件不进入依赖清单，也不计划接入（Eicad DNM 适配器已取消）。
 - **AI**：模型、推理运行时与 GPU 依赖作为独立服务管理，不进入核心库。
 
 ---

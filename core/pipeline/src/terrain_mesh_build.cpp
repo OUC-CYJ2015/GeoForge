@@ -25,7 +25,8 @@ std::unique_ptr<terrain::ITileFetcher> makeFetcher(job::JobContext& ctx,
     if (cacheDir.empty())
         cacheDir = (std::filesystem::path(ctx.tempDir()) / "tiles").string();
     return terrain::makeHttpTileFetcher(deps.cesiumAssetId, cacheDir,
-                                        deps.terrainVersion, ctx.job().retry);
+                                        deps.terrainVersion, ctx.job().retry,
+                                        ctx.config().terraServiceToken);
 }
 
 } // namespace

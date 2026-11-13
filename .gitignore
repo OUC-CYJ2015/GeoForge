@@ -14,3 +14,13 @@ CMakeUserPresets.json
 # 临时文件
 *.log
 .DS_Store
+
+# 配置（敏感）
+.env
+
+# workspace 运行时产物
+workspace/
+
+# 前端
+frontend/web/node_modules/
+frontend/web/dist/

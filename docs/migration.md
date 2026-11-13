@@ -135,7 +135,7 @@ python tests/compat/compare_metrics.py fixtures/baseline/metrics/mesh-small.json
 
 ## 7. 已知风险
 
-- `DnmFileIO2019.dll` / `EiTinMesher8.dll` 闭源且仅 Windows，是跨平台迁移的主要阻塞点，只能隔离在 `adapters/`。
+- `DnmFileIO2019.dll` / `EiTinMesher8.dll` 闭源且仅 Windows。**已决策不接入**（Eicad DNM 适配器取消，见 README §14）：DNM 用自有 v1，MESH 用内置 CDT。
 - 旧程序的瓦片下载受网络与令牌影响，同一区域多次采集可能不一致；对比时应固定数据源并使用缓存。
-- 旧程序 `--mode` 无法无头执行，基线采集需要人工操作，不适合放进 CI；CI 只跑指标对比部分。
+- 旧程序 `--mode` 无法无头执行，基线采集需要人工操作，不适合放进 CI；基线采集已决策放弃，见 README §14。
 - 旧项目的区域坐标是投影坐标，与新契约的 WGS84 经纬度语义不同，迁移时不能直接比较数值。

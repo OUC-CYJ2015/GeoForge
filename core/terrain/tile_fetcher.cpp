@@ -17,12 +17,15 @@ namespace geoforge::terrain {
 
 std::string buildCesiumTerrainUrl(std::uint32_t assetId, std::uint32_t level,
                                   std::uint32_t x, std::uint32_t y,
-                                  const std::string& version)
+                                  const std::string& version,
+                                  const std::string& token)
 {
     std::ostringstream oss;
     oss << "https://api.cesium.com/v1/assets/" << assetId
         << "/terrain/" << level << "/" << x << "/" << y
         << ".terrain?v=" << version;
+    if (!token.empty())
+        oss << "&access_token=" << token;
     return oss.str();
 }
 
@@ -145,9 +148,10 @@ bool sleepWithCancel(std::uint32_t ms, const std::atomic<bool>* cancel)
 class HttpTileFetcher final : public ITileFetcher {
 public:
     HttpTileFetcher(std::uint32_t assetId, std::string cacheDir, std::string version,
-                    std::uint32_t retry)
+                    std::uint32_t retry, std::string token)
         : assetId_(assetId), cacheDir_(std::move(cacheDir)),
-          version_(std::move(version)), retry_(std::min(retry, 5u)) {}
+          version_(std::move(version)), retry_(std::min(retry, 5u)),
+          token_(std::move(token)) {}
 
     std::optional<std::vector<std::uint8_t>> fetch(
         std::uint32_t level, std::uint32_t x, std::uint32_t y,
@@ -165,7 +169,7 @@ public:
         if (cancel && cancel->load())
             return std::nullopt;
 
-        const std::string url = buildCesiumTerrainUrl(assetId_, level, x, y, version_);
+        const std::string url = buildCesiumTerrainUrl(assetId_, level, x, y, version_, token_);
         auto [host, path] = splitUrl(url);
 
         // 失败重试：仅网络错误或 429/5xx 可重试，其余 4xx 直接失败。
@@ -199,6 +203,7 @@ private:
     std::string cacheDir_;
     std::string version_;
     std::uint32_t retry_ = 0;
+    std::string token_;
 };
 
 }  // namespace
@@ -206,9 +211,10 @@ private:
 std::unique_ptr<ITileFetcher> makeHttpTileFetcher(std::uint32_t assetId,
                                                   const std::string& cacheDir,
                                                   const std::string& version,
-                                                  std::uint32_t retry)
+                                                  std::uint32_t retry,
+                                                  const std::string& token)
 {
-    return std::make_unique<HttpTileFetcher>(assetId, cacheDir, version, retry);
+    return std::make_unique<HttpTileFetcher>(assetId, cacheDir, version, retry, token);
 }
 
 }  // namespace geoforge::terrain

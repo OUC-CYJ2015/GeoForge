@@ -3,58 +3,31 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GeoForge TIN 可视化测试台</title>
-<link rel="stylesheet" href="style.css">
+<title>GeoForge 地形沙盘</title>
+<style>
+  html, body, #app { margin: 0; height: 100%; background: #070B10; color: #D9E2EC; font: 14px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; overflow: hidden; }
+  #cesiumContainer { position: absolute; inset: 0; z-index: 0; }
+  #cesiumContainer canvas { outline: none; }
+  #cesiumContainer .cesium-viewer-bottom,
+  #cesiumContainer .cesium-viewer-toolbar,
+  #cesiumContainer .cesium-viewer-animationContainer,
+  #cesiumContainer .cesium-viewer-timelineContainer,
+  #cesiumContainer .cesium-viewer-fullscreenContainer,
+  #cesiumContainer .cesium-viewer-geocoderContainer,
+  #cesiumContainer .cesium-viewer-navigationHelpButtonWrapper { display: none !important; }
+  #cesiumContainer .cesium-widget-credits { display: none !important; }
+  .app-root { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+  .app-root > * { pointer-events: auto; }
+  .loader { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 10; background: #070B10; color: #E9A23B; font-size: 13px; letter-spacing: 0.1em; }
+  .loader.hidden { display: none; }
+</style>
 </head>
 <body>
-<header>
-  <h1>GeoForge TIN 可视化测试台</h1>
-  <span id="status" class="status"></span>
-</header>
-<div class="main">
-  <aside class="toolbar">
-    <section>
-      <h2>输入模式</h2>
-      <button data-mode="points" class="active">散点</button>
-      <button data-mode="breakline">约束折线</button>
-      <button data-mode="outer">外边界</button>
-      <button data-mode="hole">孔洞</button>
-      <button data-mode="delete">删除点</button>
-      <p class="hint">折线/边界/孔洞模式：点击布点，双击、回车或右键结束，Esc 取消。点击已有点附近可复用该点。</p>
-    </section>
-    <section>
-      <h2>构网选项</h2>
-      <label class="row">最小间距
-        <input id="opt-min-spacing" type="number" step="any" value="0.001">
-      </label>
-      <label class="row"><input id="opt-normalize" type="checkbox" checked> 坐标归一化</label>
-      <label class="row"><input id="opt-clip" type="checkbox" checked> 裁剪外边界以外</label>
-    </section>
-    <section>
-      <h2>操作</h2>
-      <button id="btn-triangulate" class="primary">构网</button>
-      <button id="btn-fit">适应视图</button>
-      <button id="btn-clear-result">清除结果</button>
-      <button id="btn-clear-all">全部清空</button>
-    </section>
-    <section>
-      <h2>示例</h2>
-      <button data-example="grid">散点网格</button>
-      <button data-example="breakline">折线约束</button>
-      <button data-example="hole">带孔区域</button>
-    </section>
-  </aside>
-  <div class="canvas-wrap">
-    <canvas id="canvas"></canvas>
-    <div id="coords" class="coords"></div>
-  </div>
-  <aside class="panel">
-    <h2>结果统计</h2>
-    <dl id="stats" class="stats"></dl>
-    <h2>警告</h2>
-    <ul id="warnings" class="warnings"></ul>
-  </aside>
+<div id="app">
+  <div id="cesiumContainer"></div>
+  <div class="app-root" id="uiRoot"></div>
+  <div class="loader" id="loader">GEOFORGE · 地形沙盘 · 加载中</div>
 </div>
-<script src="app.js"></script>
+<script type="module" src="/src/main.js"></script>
 </body>
 </html>
