@@ -2,7 +2,7 @@
 
 > 跨平台 GIS 数据处理引擎与后端服务
 
-**项目状态：Phase 0、Phase 1、Phase 2 已完成。** 仓库已具备可构建的 C++17 工程与测试基线：作业契约、纯算法内核（投影 / 几何 / BRD / DNM / quantized-mesh / 精确谓词 / 半边拓扑 / CDT）、地形模块（瓦片下载、采样、投影、mesh→quantized-mesh、质量优化、LOD 简化、取消检查点）、六类作业端到端执行管线、影像处理（下载 / 拼接 / 重投影 / 裁切）、`geoforge_tin_capi` C ABI 与可真实执行的 CLI 已落地。与旧项目的基线对比已决策放弃，改为按规范与属性测试验收，详见 §14。
+**项目状态：Phase 0、Phase 1、Phase 2 已完成；Phase 3（服务化）与 Phase 4（前端）已完成首版并可运行，仍在推进。** 仓库已具备可构建的 C++17 工程与测试基线：作业契约、纯算法内核（投影 / 几何 / BRD / DNM / quantized-mesh / 精确谓词 / 半边拓扑 / CDT）、地形模块（瓦片下载、采样、投影、mesh→quantized-mesh、质量优化、LOD 简化、取消检查点）、六类作业端到端执行管线、影像处理（下载 / 拼接 / 重投影 / 裁切）、`geoforge_tin_capi` C ABI 与可真实执行的 CLI 已落地。服务端已提供项目 API、异步作业队列、取消、产物 / 缩略图与离线 quantized-mesh 瓦片服务；前端为 CesiumJS 控制台（项目库、二维圈选、三维沙盘）。Phase 3/4 尚缺 SSE 进度推送、鉴权与远程部署、Qt 壳（§14）。与旧项目的基线对比已决策放弃，改为按规范与属性测试验收，详见 §14。
 
 GeoForge 源自 [ZcGisWorker](../ZcGisWorker) 的能力沉淀，目标是把“地形/影像下载、拼接、裁剪、构网、DNM/MESH/BRD 导出”从 Windows 桌面壳中剥离出来，形成可被其他产品集成、也可独立运行的核心引擎。
 
@@ -44,7 +44,7 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 
 | 能力 | 说明 | 状态 |
 | --- | --- | --- |
-| 地形瓦片下载 | Cesium quantized-mesh 等地形源 | 已实现（HTTP + 文件缓存 + 并发批下载 + 管线接入） |
+| 地形瓦片下载 | Cesium quantized-mesh 等地形源（含 Cesium Ion endpoint / CDN token） | 已实现（HTTP + 文件缓存 + 并发批下载 + 管线接入） |
 | 影像瓦片下载 | 天地图、谷歌、高德、ArcGIS、自定义 URL 模板 | 已实现（HTTP + 文件缓存 + 并发批下载 + 管线接入） |
 | 影像拼接 | 按区域拼接、裁切、输出 JPEG/GeoTIFF | 已实现（GDAL 解码 / 镶嵌 / 重投影 / 裁切） |
 | DNM 导出 | 数模写出、网格切分 | 已实现（自有 DNM v1 + `IDnmWriter`；Eicad 适配器已决策不做，见 §14） |
@@ -54,7 +54,8 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 | 区域与量算 | 矩形、多边形、KML/KMZ、JSON 区域 | 区域解析、闭环去重、自交校验与点在环内判定已实现 |
 | 坐标与高程 | WGS84/UTM/CGCS2000/北京54/西安80/越南2000，EGM2008 | 投影与大地水准面单元已实现，并接入 `ExportMesh` / `CutMesh` / `ExportDnm` |
 | 缓存与网络 | 代理、重试、线程数、任务缓存 | 瓦片文件缓存与并发批下载已实现；影像 / BRD 代理与天地图令牌已接入；作业级 `retry` 指数退避已接入地形 / 影像 / BRD 下载 |
-| 任务系统 | 提交、取消、进度、日志、产物 | 作业解析、`JobContext`、事件 sink、CLI 执行与结果写出已实现 |
+| 任务系统 | 提交、取消、进度、日志、产物 | 作业解析、`JobContext`、事件 sink、CLI 执行已实现；服务端提供项目 API、异步串行队列、取消与产物 / 缩略图 |
+| Web 控制台 | CesiumJS 项目库、二维圈选、三维沙盘、缩略图 | 已实现（Phase 4 首版） |
 | 地物识别 | 建筑/水体分割、矢量化、人工复核 | 远期 |
 
 ---
@@ -83,9 +84,9 @@ GeoForge 不只是一个桌面工具，而是一套分层的能力：
 
 | 类别 | 选型 | 状态 | 用途 |
 | --- | --- | --- | --- |
-| Web 三维 | CesiumJS | 规划 | 地球、图层、区域绘制 |
-| Web UI | 轻量组件 + 原生 JS | 部分实现 | 任务配置与结果展示（当前仅 Canvas TIN 测试台） |
-| 桌面壳 | Qt 6 + QtWebEngine（可选） | 规划 | 复用 Cesium 页面，替换 CEF |
+| Web 三维 | CesiumJS | 已接入（1.127） | 地球、图层、区域绘制、三维沙盘 |
+| Web UI | 轻量组件 + 原生 JS（Vite） | 已实现 | 项目库、圈选、进度与三维沙盘 |
+| 桌面壳 | Qt 6 + QtWebEngine（可选） | 规划（Phase 4 后续） | 复用 Cesium 页面，替换 CEF |
 | 旧平台适配 | Eicad DnmFileIO / TinMesher | 已决策不做 | DNM 走自有 v1 格式；MESH 走内置 CDT |
 | AI 推理 | ONNX Runtime / TensorRT | 远期 | 分割、检测、矢量化 |
 
@@ -303,6 +304,8 @@ GeoForge/
 ├─ CMakeLists.txt
 ├─ CMakePresets.json
 ├─ vcpkg.json              # 外部第三方依赖清单（manifest 模式）
+├─ run.ps1                 # 一键构建并启动服务（加载 .env）
+├─ .env.example            # 运行时环境变量样例（Cesium Ion token 等）
 ├─ cmake/
 │  ├─ Dependencies.cmake    # 依赖查找、版本下限与聚合报错
 │  └─ Packaging.cmake
@@ -328,13 +331,14 @@ GeoForge/
 │  ├─ job/                  # 作业类型、解析、运行时配置、JobContext
 │  └─ pipeline/             # 作业执行管线（六类作业）
 ├─ sdk/
-│  └─ include/geoforge/     # error_codes.h（C++ Facade / C ABI 规划中）
-├─ cli/                     # 命令行骨架
-├─ service/                 # TIN 构网测试服务（作业 API 规划中）
+│  ├─ include/geoforge/     # error_codes.h
+│  └─ capi/                 # geoforge_tin_capi（C ABI）
+├─ cli/                     # 命令行程序 geoforge
+├─ service/                 # HTTP 后端：项目 API / 作业队列 / 离线瓦片服务
 ├─ frontend/
-│  └─ web/                  # Canvas 2D TIN 测试台
+│  └─ web/                  # CesiumJS 控制台（Vite；src/views: home / region / sandbox）
 ├─ tests/
-│  ├─ unit/                 # 17 个单元测试
+│  ├─ unit/                 # 16 个单元测试
 │  ├─ compat/               # 契约 / 基线 / 指标对比（4 个）
 │  ├─ benchmark/            # 性能基准（bench.cdt，LABELS=benchmark）
 │  └─ tin_oracle/           # 旧 DLL 对照夹具（默认跳过）
@@ -343,7 +347,7 @@ GeoForge/
 │  ├─ jobs/                 # 作业样例与契约测试输入
 │  └─ results/              # 离线指标样例
 ├─ docs/
-└─ adapters/                # 规划：httplib / CGAL 适配器
+└─ adapters/                # 规划：CGAL 构网对照适配器
 ```
 
 ---
@@ -356,7 +360,7 @@ GeoForge/
 - Visual Studio 2019/2022（Windows），或 Clang/GCC（Linux/macOS）
 - vcpkg（manifest 模式），并设置 `VCPKG_ROOT` 环境变量
 - GDAL、PROJ、GeographicLib、Clipper2、OpenSSL、zlib、cpp-httplib、nlohmann/json 由 vcpkg 安装，详见 `docs/dependencies.md`
-- 可选：Qt 6、CesiumJS 前端资源
+- 可选：Node.js 18+ 与 npm（构建 CesiumJS 前端）、Qt 6
 
 ### 构建命令
 
@@ -378,6 +382,24 @@ ctest --test-dir build/standalone -C Release --output-on-failure
 
 当前验证结果（2026-11-06）：`vs2022-x64` Release 全量 CTest 23/23 通过（含 `bench.cdt` 性能基准）；`GEOFORGE_STANDALONE_ONLY` 13/13 通过。
 
+### 前端与本地服务
+
+服务端默认托管 `frontend/web/dist`，先构建前端：
+
+```bash
+cd frontend/web
+npm install
+npm run build
+```
+
+再启动后端（Windows 下也可直接运行根目录 `run.ps1`，其默认端口为 8090）：
+
+```bash
+geoforge-service --workspace workspace --port 8080
+```
+
+浏览器访问 `http://127.0.0.1:8080`。三维沙盘加载离线地形依赖 Cesium Ion token：复制 `.env.example` 为 `.env` 并填写 `TERRA_SERVICE_TOKEN`，`run.ps1` 会自动加载；未配置时瓦片下载返回 401，沙盘降级为占位块。
+
 ### 构建选项
 
 | 选项 | 默认 | 说明 |
@@ -388,7 +410,7 @@ ctest --test-dir build/standalone -C Release --output-on-failure
 | `GEOFORGE_WITH_EICAD` | OFF | Eicad 适配开关（已决策不做，保留占位，默认关闭） |
 | `GEOFORGE_WITH_CGAL` | OFF | 启用 CGAL 构网对照实现（见 §5.3） |
 | `GEOFORGE_STANDALONE_ONLY` | OFF | 只构建 `geoforge_tin` / `geoforge_qmesh`，不解析外部依赖 |
-| `GEOFORGE_BUILD_WEB` | OFF | 打包 Web 前端资源 |
+| `GEOFORGE_BUILD_WEB` | OFF | 预留：前端资源打包（当前由 `npm run build` 完成） |
 | `GEOFORGE_BUILD_QT` | OFF | 构建 Qt 壳 |
 
 ---
@@ -466,18 +488,25 @@ geoforge --capabilities
 
 ## 10. HTTP 接口
 
-> 当前服务仅提供 TIN 构网测试接口：`GET /api/health`、`POST /api/tin/triangulate`。下表为 Phase 3 的作业 API 规划。
+> Phase 3 首版已实现项目级 API（提交即入队，执行 `ExportMesh` + 可选 `ExportImage`），并托管前端与离线 quantized-mesh 瓦片。进度由前端轮询项目状态获取，SSE 尚未实现。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/api/v1/jobs` | 提交作业，返回 `jobId` |
-| `GET` | `/api/v1/jobs/{id}` | 查询状态与结果 |
-| `GET` | `/api/v1/jobs/{id}/events` | SSE 进度事件 |
-| `POST` | `/api/v1/jobs/{id}/cancel` | 取消作业 |
-| `GET` | `/api/v1/jobs/{id}/artifacts` | 获取产物 |
-| `GET` | `/api/v1/capabilities` | 能力、坐标系、图层清单 |
+| `GET` | `/api/health`、`/api/v1/health` | 健康检查 |
+| `GET` | `/api/v1/capabilities` | 能力、层级范围、影像源 |
+| `GET` | `/api/v1/projects` | 项目列表 |
+| `POST` | `/api/v1/projects` | 创建项目并自动入队 |
+| `GET` | `/api/v1/projects/{id}` | 状态、进度、事件尾部（最多 50 条）与产物 URL |
+| `DELETE` | `/api/v1/projects/{id}` | 删除项目（运行中返回 409） |
+| `POST` | `/api/v1/projects/{id}/cancel` | 取消排队或运行中的项目 |
+| `PUT` | `/api/v1/projects/{id}/thumbnail` | 上传缩略图（base64） |
+| `GET` | `/api/v1/projects/{id}/thumbnail.jpg` | 读取缩略图 |
+| `GET` | `/api/v1/projects/{id}/artifacts/{file}` | 下载产物（`terrain.mesh` / `imagery.jpg`） |
+| `GET` | `/api/v1/projects/{id}/tiles/layer.json` | 离线地形 `layer.json`（按缓存生成 available） |
+| `GET` | `/api/v1/projects/{id}/tiles/{z}/{x}/{y}.terrain` | 离线 quantized-mesh 瓦片（TMS） |
+| `POST` | `/api/tin/triangulate` | TIN 构网测试台 |
 
-本地模式只监听 `127.0.0.1`，并要求启动令牌；远程模式再增加鉴权、配额与工作区隔离。
+规划中（Phase 3 后续）：`GET /api/v1/projects/{id}/events` SSE 进度流、启动令牌与远程鉴权、配额与工作区隔离、对象存储。本地模式默认只监听 `127.0.0.1`。
 
 ---
 
@@ -501,12 +530,12 @@ GeoForge 源自 [ZcGisWorker](../ZcGisWorker)，但**不作为运行时依赖**�
 
 | 层级 | 内容 | 状态 |
 | --- | --- | --- |
-| 单元测试 | 错误码、工具、投影、瓦片编号、环、BRD 往返、DNM 往返、quantized-mesh、精确谓词、半边不变量、Delaunay、CDT、LOD 简化、孔洞 / 断裂线管线、重试契约、TIN C ABI | 已实现（17 个，另有 `cli.capabilities`） |
+| 单元测试 | 错误码、工具、投影、瓦片编号、环、BRD 往返、DNM 往返、quantized-mesh、精确谓词、半边不变量、Delaunay、CDT、LOD 简化、孔洞 / 断裂线管线、重试契约、TIN C ABI | 已实现（16 个，另有 `cli.capabilities`） |
 | 构网属性测试 | 空外接圆、约束恢复、质量优化、qmesh 编解码、简化拓扑校验 | 已实现 |
 | 集成测试 | 小区域离线端到端：合成瓦片 → `ExportMesh` → 解码校验 → `CutMesh` 子区域；`ExportDnm` / `DownloadBrd`（本地 GeoJSON）/ `ExportImage` / `CutImage`，含取消 / 瓦片失败 / 非法区域 | 已实现（`unit.pipeline`、`unit.pipeline_extras`，不访问网络） |
 | 兼容测试 | 作业契约、基线清单结构、指标容差 / 回归 | 框架已实现（4 个）；旧项目基线采集已决策放弃，按规范验收 |
-| 服务测试 | 作业提交、进度订阅、取消、产物下载 | 未实现（当前仅 TIN 测试台） |
-| 前端回归 | 区域绘制、任务配置、结果预览 | 未实现（当前仅 Canvas TIN 测试台） |
+| 服务测试 | 项目 CRUD、队列执行、取消、产物 / 瓦片下载 | 未实现（项目 API 与队列尚无自动化测试） |
+| 前端回归 | 区域绘制、任务配置、结果预览 | 未实现（Cesium 控制台尚无自动化回归） |
 
 测试数据放在 `fixtures/`，大文件不入库，记录来源与哈希。
 
@@ -563,21 +592,41 @@ GeoForge 源自 [ZcGisWorker](../ZcGisWorker)，但**不作为运行时依赖**�
 
 > 范围决策：**Eicad DNM 适配器取消**，不进入 Phase 2 交付范围。DNM 统一使用自有 v1 格式（`IDnmWriter` 作为扩展点保留）；`GEOFORGE_WITH_EICAD` 选项保持默认关闭且无对应实现。原计划中的“孔洞 / 断裂线端到端管线”已完成，Phase 2 无未完成项。
 
-### Phase 3：服务化（未开始）
+### Phase 3：服务化（进行中，首版已可运行）
 
-- 作业队列、进度 SSE、取消、产物管理；
-- 本地服务模式；
-- 远程部署与对象存储。
+已完成：
 
-> 当前 `geoforge-service` 仅承载 TIN 构网测试接口，不具备作业队列与产物管理。
+- 项目 API：创建 / 列表 / 详情 / 删除 / 取消 / 缩略图 / 产物下载；
+- 异步串行作业队列 `JobRunner`：提交即入队，运行中可取消；
+- 项目状态、阶段、进度与 `events.jsonl` 事件尾部查询（前端 800 ms 轮询）；
+- 离线 quantized-mesh 瓦片服务：按缓存生成 `layer.json` 与 `{z}/{x}/{y}.terrain`，供 Cesium 直接加载；
+- 静态托管前端 `dist`，本地模式默认监听 `127.0.0.1`。
 
-### Phase 4：前端（未开始）
+待完成：
 
-- Web 端复用 CesiumJS 页面，接入作业 API；
-- Qt 端优先采用 QtWebEngine 复用页面；
-- 完成旧的 CEF 壳替换。
+- 进度 SSE（`/api/v1/projects/{id}/events`）；
+- 启动令牌、远程鉴权、配额与工作区隔离；
+- 远程部署与对象存储；
+- 多并发 worker 与队列持久化。
 
-> 当前 `frontend/web` 仅为 Canvas 2D 的 TIN 测试台。
+> 当前队列为单串行 worker；`ExportImage` 失败只告警、不阻塞项目。
+
+### Phase 4：前端（进行中，首版已可运行）
+
+已完成：
+
+- CesiumJS 1.127 控制台（Vite 构建，`frontend/web`）：
+  - 项目库：列表 / 搜索 / 状态 / 进度 / 缩略图 / 删除；
+  - 二维圈选：矩形、多边形、KML 导入，面积 / 周长 / bbox 与环校验；
+  - 下载参数（地形 / 影像层级、影像源、线程、构网参数）与提交进度；
+  - 三维沙盘：加载项目离线 quantized-mesh 地形、光照、网格、截图与自动缩略图；
+  - 底图 OSM / ArcGIS 在线影像，未配置 Ion token 时降级为占位块。
+
+待完成：
+
+- Qt 端（QtWebEngine 复用页面）；
+- 旧 CEF 壳替换；
+- 前端自动化回归。
 
 ### Phase 5：AI 扩展（未开始）
 
