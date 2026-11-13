@@ -126,7 +126,7 @@ export async function mountRegion() {
     polygon: new Cesium.PolygonGraphics({
       hierarchy: new Cesium.CallbackProperty(() => {
         if (!_ring || _ring.length < 3) return undefined;
-        return Cesium.Hierarchy.fromCartesianArray(cartesianFromRing(_ring));
+        return new Cesium.PolygonHierarchy(cartesianFromRing(_ring));
       }, false),
       material: Cesium.Color.fromCssColorString('#E9A23B').withAlpha(0.18),
       height: 0,

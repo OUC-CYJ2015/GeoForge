@@ -16,12 +16,21 @@ async function tryLoadTerrain(viewer, project) {
   try {
     const url = project.terrainUrl.endsWith('/')
       ? project.terrainUrl : `${project.terrainUrl}/`;
-    const provider = new Cesium.CesiumTerrainProvider({ url });
-    await provider.readyPromise;
-    _origTerrainProvider = viewer.terrain;
-    viewer.terrain = provider;
+    // Cesium 1.127：必须用 fromUrl 异步工厂（构造器方式已不再初始化）。
+    // requestMetadata:false —— 瓦片内含 metadata 扩展，但我们不声明 metadata 可用性，
+    // 默认 true 会走 metadata 分支并访问未定义的 availabilityTilesLoaded 而报错。
+    const provider = await Cesium.CesiumTerrainProvider.fromUrl(url, {
+      requestMetadata: false,
+    });
+    _origTerrainProvider = viewer.scene.globe.terrainProvider;
+    viewer.scene.globe.terrainProvider = provider;
+    viewer.terrainProvider = provider;
+    // 真实地形已就绪：隐藏占位拉伸块，只保留边界线
+    viewer.entities.values.forEach((ent) => {
+      if (ent.name === '沙盘地块' || ent.name === '沙盘顶部') ent.show = false;
+    });
   } catch (e) {
-    console.warn('CesiumTerrainProvider 加载失败（预期：瓦片缓存未完整）：', e.message);
+    console.warn('CesiumTerrainProvider 加载失败（降级为占位块）：', e.message);
   }
 }
 
@@ -36,7 +45,8 @@ export async function mountSandbox(id) {
   } catch { project = null; }
   if (!project) { toast('项目不存在', 'error'); navigate('#/'); return null; }
 
-  morphTo3D(1.0);
+  // 瞬时切到 3D：带时长动画会在随后的 flyToBBox 之后完成并重置相机，导致视角停在整球
+  morphTo3D(0);
   clearProjectEntities();
 
   // 清理旧 UI
@@ -111,7 +121,7 @@ export async function mountSandbox(id) {
     const polygon = viewer.entities.add({
       name: '沙盘地块',
       polygon: new Cesium.PolygonGraphics({
-        hierarchy: Cesium.Hierarchy.fromCartesianArray(
+        hierarchy: new Cesium.PolygonHierarchy(
           ring.map(([x, y]) => Cesium.Cartesian3.fromDegrees(x, y))
         ),
         material: Cesium.Color.fromCssColorString('#E9A23B').withAlpha(0.12),
@@ -130,7 +140,7 @@ export async function mountSandbox(id) {
     const topSurface = viewer.entities.add({
       name: '沙盘顶部',
       polygon: new Cesium.PolygonGraphics({
-        hierarchy: Cesium.Hierarchy.fromCartesianArray(
+        hierarchy: new Cesium.PolygonHierarchy(
           ring.map(([x, y]) => Cesium.Cartesian3.fromDegrees(x, y))
         ),
         material: Cesium.Color.fromCssColorString('#E9A23B').withAlpha(0.04),
@@ -144,9 +154,7 @@ export async function mountSandbox(id) {
     const outline = viewer.entities.add({
       name: '区域边界',
       polyline: new Cesium.PolylineGraphics({
-        positions: Cesium.CallbackProperty(() => {
-          return ring.map(([x, y]) => Cesium.Cartesian3.fromDegrees(x, y));
-        }, false),
+        positions: ring.map(([x, y]) => Cesium.Cartesian3.fromDegrees(x, y)),
         width: 3,
         material: Cesium.Color.fromCssColorString('#E9A23B').withAlpha(0.95),
         clampToGround: true,
@@ -236,7 +244,7 @@ export async function mountSandbox(id) {
       clearProjectEntities();
       setGridLayerVisible(false);
       if (_origTerrainProvider !== null) {
-        try { viewer.terrain = _origTerrainProvider; } catch {}
+        try { viewer.scene.globe.terrainProvider = _origTerrainProvider; } catch {}
         _origTerrainProvider = null;
       }
     },

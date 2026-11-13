@@ -219,15 +219,17 @@ public:
         if (cancel && cancel->load())
             return std::nullopt;
 
-        // 构建瓦片 URL：优先用解析出的 CDN endpoint；解析失败就降级走老的 api.cesium.com 路径
+        // 构建瓦片 URL：优先用解析出的 CDN endpoint；解析失败就降级走老的 api.cesium.com 路径。
+        // 注意：内部 (level,x,y) 的 y 为北起算，Cesium Ion 地形瓦片是 TMS（南起算），需翻转。
+        const std::uint32_t yTms = ((1u << level) - 1u) - y;
         std::string url;
         if (ep_.valid) {
             std::ostringstream oss;
-            oss << ep_.baseUrl << level << "/" << x << "/" << y
+            oss << ep_.baseUrl << level << "/" << x << "/" << yTms
                 << ".terrain?access_token=" << ep_.accessToken;
             url = oss.str();
         } else {
-            url = buildCesiumTerrainUrl(assetId_, level, x, y, version_, token_);
+            url = buildCesiumTerrainUrl(assetId_, level, x, yTms, version_, token_);
         }
         auto [host, path] = splitUrl(url);
 

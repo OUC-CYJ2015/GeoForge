@@ -238,34 +238,79 @@ void registerProjectRoutes(httplib::Server& svr,
     constexpr std::uint32_t kTerrainAssetId = 1;
 
     svr.Get(R"(/api/v1/projects/([^/]+)/tiles/layer.json)",
-        [&projectsRoot](const httplib::Request& req, httplib::Response& res) {
+        [&projectsRoot, kTerrainAssetId](const httplib::Request& req, httplib::Response& res) {
             std::string id = req.matches[1].str();
             if (!isValidProjectId(id)) { res.status = 404; return; }
+
+            // 扫描瓦片缓存，按层级汇总实际存在的范围。
+            // 缓存里的 y 为北起算；layer.json 的 available 要求 TMS（南起算），需翻转。
+            json available = json::array();
+            std::uint32_t maxLevel = 0;
+            const fs::path root = fs::path(projectsRoot) / id / "temp" /
+                                  std::to_string(kTerrainAssetId);
+            if (fs::exists(root)) {
+                for (const auto& lv : fs::directory_iterator(root)) {
+                    if (!lv.is_directory()) continue;
+                    std::uint32_t level = 0;
+                    try { level = static_cast<std::uint32_t>(std::stoul(lv.path().filename().string())); }
+                    catch (...) { continue; }
+                    std::uint32_t minX = 0xFFFFFFFFu, maxX = 0, minY = 0xFFFFFFFFu, maxY = 0;
+                    bool any = false;
+                    for (const auto& xd : fs::directory_iterator(lv.path())) {
+                        if (!xd.is_directory()) continue;
+                        std::uint32_t x = 0;
+                        try { x = static_cast<std::uint32_t>(std::stoul(xd.path().filename().string())); }
+                        catch (...) { continue; }
+                        for (const auto& f : fs::directory_iterator(xd.path())) {
+                            if (!f.is_regular_file() || f.path().extension() != ".terrain") continue;
+                            std::uint32_t y = 0;
+                            try { y = static_cast<std::uint32_t>(std::stoul(f.path().stem().string())); }
+                            catch (...) { continue; }
+                            minX = std::min(minX, x); maxX = std::max(maxX, x);
+                            minY = std::min(minY, y); maxY = std::max(maxY, y);
+                            any = true;
+                        }
+                    }
+                    if (!any) continue;
+                    while (available.size() <= level) available.push_back(json::array());
+                    const std::uint32_t yTiles = 1u << level;
+                    available[level].push_back({
+                        {"startX", minX}, {"endX", maxX},
+                        {"startY", yTiles - 1u - maxY}, {"endY", yTiles - 1u - minY},
+                    });
+                    maxLevel = std::max(maxLevel, level);
+                }
+            }
+
             json layer = {
                 {"tilejson", "2.0.0"},
+                {"format", "quantized-mesh-1.0"},
                 {"version", "1.0"},
                 {"scheme", "tms"},
                 {"tiles", {"{z}/{x}/{y}.terrain"}},
                 {"minzoom", 0},
-                {"maxzoom", 24},
+                {"maxzoom", maxLevel},
                 {"extensions", {"quantized-mesh-1.0"}},
                 {"bounds", {-180.0, -90.0, 180.0, 90.0}},
             };
+            if (!available.empty()) layer["available"] = available;
             res.status = 200;
             res.set_content(layer.dump(), "application/json; charset=utf-8");
         });
 
     svr.Get(R"(/api/v1/projects/([^/]+)/tiles/(\d+)/(\d+)/(\d+)\.terrain)",
-        [&projectsRoot](const httplib::Request& req, httplib::Response& res) {
-            constexpr std::uint32_t kAssetId = 1;
+        [&projectsRoot, kTerrainAssetId](const httplib::Request& req, httplib::Response& res) {
             std::string id = req.matches[1].str();
             if (!isValidProjectId(id)) { res.status = 404; return; }
             std::uint32_t level = std::stoul(req.matches[2].str());
             std::uint32_t x     = std::stoul(req.matches[3].str());
             std::uint32_t y     = std::stoul(req.matches[4].str());
+            // 请求为 TMS（南起算）y，缓存路径用的是北起算 y
+            const std::uint32_t yNorth =
+                (level < 32) ? (((1u << level) - 1u) - y) : y;
             fs::path p = fs::path(projectsRoot) / id / "temp"
-                       / std::to_string(kAssetId) / std::to_string(level)
-                       / std::to_string(x) / (std::to_string(y) + ".terrain");
+                       / std::to_string(kTerrainAssetId) / std::to_string(level)
+                       / std::to_string(x) / (std::to_string(yNorth) + ".terrain");
             if (!fs::exists(p)) { res.status = 404; return; }
             res.set_content(readFile(p), "application/vnd.quantized-mesh");
         });

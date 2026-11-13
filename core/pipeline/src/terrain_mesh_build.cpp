@@ -5,6 +5,7 @@
 #include "geoforge/core/thread_pool.h"
 #include "geoforge/qmesh/codec.h"
 #include "geoforge/terrain/terrain_sampler.h"
+#include "tile/tile_math.h"
 
 #include <cmath>
 #include <filesystem>
@@ -100,6 +101,25 @@ geoforge_error_code buildTerrainMesh(job::JobContext& ctx, const PipelineDeps& d
     if (fetched.size() != requests.size()) {
         msg = "地形瓦片下载结果不完整";
         return GEOFORGE_E_TILE;
+    }
+
+    // ---- 祖先瓦片：仅写入缓存供 Cesium 使用，不参与采样 ----
+    // Cesium 的 TileAvailability 只在 level 0 创建根节点，缓存缺少祖先时高层瓦片不会被请求。
+    {
+        std::vector<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>> ancestors;
+        const double cLon = (region.minLon + region.maxLon) * 0.5;
+        const double cLat = (region.minLat + region.maxLat) * 0.5;
+        for (std::uint32_t lv = 0; lv < job.demLevel; ++lv) {
+            const std::uint32_t nX = 1u << (lv + 1u);
+            const std::uint32_t nY = 1u << lv;
+            std::uint32_t ax = lngToTileX0(cLon, static_cast<int>(lv));
+            std::uint32_t ay = latToTileY0(cLat, static_cast<int>(lv));
+            if (ax >= nX) ax = nX - 1u;
+            if (ay >= nY) ay = nY - 1u;
+            ancestors.emplace_back(lv, ax, ay);
+        }
+        if (!ancestors.empty())
+            fetcher->fetchBatch(pool, ancestors, ctx.cancelFlag());
     }
 
     // ---- decode / sample ----

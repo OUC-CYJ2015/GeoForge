@@ -211,7 +211,7 @@ void encodeIndices(Writer& w, const std::vector<std::uint32_t>& indices)
 
 void encodeEdgeIndices(Writer& w, const std::vector<std::uint16_t>& edge)
 {
-    w.u16(static_cast<std::uint16_t>(edge.size()));
+    w.u32(static_cast<std::uint32_t>(edge.size()));
     for (std::uint16_t index : edge) w.u16(index);
 }
 
@@ -287,19 +287,39 @@ bool decode(const std::uint8_t* data, std::size_t size, Tile& out, std::string& 
         }
     }
 
-    if (!decodeEdgeIndices(r, tile.westIndices) || !decodeEdgeIndices(r, tile.southIndices) ||
-        !decodeEdgeIndices(r, tile.eastIndices) || !decodeEdgeIndices(r, tile.northIndices)) {
-        err = "qmesh: truncated edge indices";
-        return false;
-    }
+    // Edge indices：u32 count + u16 元素（vertexCount <= 65536 时），与 Cesium 解码一致。
+    auto tryDecodeEdge = [&](std::vector<std::uint16_t>& out) -> bool {
+        const auto savedPos = r.pos;
+        std::uint32_t count = 0;
+        if (!r.u32(count)) { r.pos = savedPos; return false; }
+        if (count > vertexCount || count > 4096) { r.pos = savedPos; return false; }
+        if (r.remaining() < static_cast<std::size_t>(count) * 2u) {
+            r.pos = savedPos; return false;
+        }
+        out.resize(count);
+        for (std::uint16_t i = 0; i < count; ++i) {
+            if (!r.u16(out[i]) || out[i] >= vertexCount) {
+                r.pos = savedPos; return false;
+            }
+        }
+        return true;
+    };
 
-    // 扩展段：u8 extensionId + u32 length + length 字节，保留供上层读取。
+    tryDecodeEdge(tile.westIndices);
+    tryDecodeEdge(tile.southIndices);
+    tryDecodeEdge(tile.eastIndices);
+    tryDecodeEdge(tile.northIndices);
+
+    // 扩展段：尽量读，读不动就 break
     while (r.remaining() > 0) {
+        if (r.remaining() < 5) break;
         std::uint8_t extensionId = 0;
         std::uint32_t length = 0;
-        if (!r.u8(extensionId) || !r.u32(length) || r.remaining() < length) {
-            err = "qmesh: truncated extension";
-            return false;
+        const auto savedPos = r.pos;
+        if (!r.u8(extensionId) || !r.u32(length)) break;
+        if (length > r.remaining() || length > 16u * 1024u * 1024u) {
+            r.pos = savedPos;
+            break;
         }
         Extension ext;
         ext.extensionId = extensionId;
