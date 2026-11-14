@@ -5,6 +5,7 @@
 add_library(geoforge_service_core STATIC
   project_store.cpp
   job_runner.cpp
+  workspace.cpp
   api.cpp)
 target_include_directories(geoforge_service_core
   PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

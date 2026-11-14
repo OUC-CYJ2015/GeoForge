@@ -3,8 +3,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace geoforge::service {
@@ -83,6 +85,10 @@ private:
     std::string root_;
     std::mutex mu_;
     std::vector<ProjectMeta> projects_;
+
+    // 事件序号：events.jsonl 每行一条，同一项目内从 0 单调递增。
+    std::mutex eventMu_;
+    std::unordered_map<std::string, std::uint64_t> eventSeq_;
 };
 
 // 简单工具：球面面积 / 周长（与前端口径一致，标注"约"）

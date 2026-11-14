@@ -1,7 +1,7 @@
 // sandbox.js —— 三维电子沙盘（MVP：占位拉伸地块 + 边界 + 网格 + 光照）
 
 import * as Cesium from 'cesium';
-import { getProject, saveProjectThumbnail } from '../api.js';
+import { getProject, saveProjectThumbnail, authHeaders } from '../api.js';
 import { getViewer, morphTo3D, morphTo2D, clearProjectEntities, flyToBBox, setGridLayerVisible } from '../viewer.js';
 import { toast, fmtSqKm, fmtDate } from '../ui.js';
 import { navigate } from '../main.js';
@@ -19,7 +19,8 @@ async function tryLoadTerrain(viewer, project) {
     // Cesium 1.127：必须用 fromUrl 异步工厂（构造器方式已不再初始化）。
     // requestMetadata:false —— 瓦片内含 metadata 扩展，但我们不声明 metadata 可用性，
     // 默认 true 会走 metadata 分支并访问未定义的 availabilityTilesLoaded 而报错。
-    const provider = await Cesium.CesiumTerrainProvider.fromUrl(url, {
+    const resource = new Cesium.Resource({ url, headers: authHeaders() });
+    const provider = await Cesium.CesiumTerrainProvider.fromUrl(resource, {
       requestMetadata: false,
     });
     _origTerrainProvider = viewer.scene.globe.terrainProvider;
@@ -84,7 +85,7 @@ export async function mountSandbox(id) {
         <div class="info-row"><span>影像层级</span><span class="val">${project.params?.includeImagery ? project.params.imageLevel : '未下载'}</span></div>
         <div class="info-row"><span>瓦片</span><span class="val">${(project.tiles?.terrain ?? '-')} / ${(project.tiles?.imagery ?? '-')}</span></div>
         <div class="info-row"><span>创建时间</span><span class="val val-sm">${fmtDate(project.createdAt)}</span></div>
-        ${artifactsReady ? `<div class="info-row"><span>网格包</span><span class="val">已就绪（${escapeHtml(project.terrainMeshUrl.split('/').pop())}）</span></div>` : ''}
+        ${artifactsReady ? `<div class="info-row"><span>网格包</span><span class="val">已就绪（${escapeHtml((project.terrainMeshUrl.split('/').pop() || '').split('?')[0])}）</span></div>` : ''}
       </div>
 
       <div class="side-side-sub">显示</div>

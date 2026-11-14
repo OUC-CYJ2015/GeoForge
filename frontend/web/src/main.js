@@ -29,7 +29,10 @@ async function init() {
   showLoader(false);
 
   // 2. 路由处理
-  navigate(getHash(), true);
+  const initial = getHash();
+  // 用 replaceState 写回默认 hash，避免触发 hashchange 造成重复挂载
+  if (window.location.hash !== initial) window.history.replaceState(null, '', initial);
+  route(initial);
   window.addEventListener('hashchange', () => navigate(getHash()));
 }
 
@@ -62,9 +65,8 @@ async function route(hash) {
 
   // 隐藏所有 data-view 根节点（由各页面自己创建）
   const uiRoot = document.getElementById('uiRoot');
-  // 上一页 DOM 由各页面 dispose 清理，这里只清理顶层路由切换残留
-  const staleTopBars = uiRoot.querySelectorAll('[data-view]');
-  staleTopBars.forEach(n => { if (n._pageRef !== page) n.remove(); });
+  // 上一页 DOM 由各页面 dispose 清理，这里兜底移除所有残留页面根节点
+  uiRoot.querySelectorAll('[data-view]').forEach(n => n.remove());
 
   try {
     let handle;
@@ -74,10 +76,10 @@ async function route(hash) {
     else handle = await mountHome();
     currentUnmount = handle && handle.dispose ? handle.dispose : null;
   } catch (err) {
-    console.error('Route error', err);
-    // 页面挂载失败也能恢复
+    console.error('Route error', (err && err.stack) || err);
+    // 页面挂载失败也能恢复；home 自身失败时不再跳转，避免无限重挂
     currentUnmount = null;
-    navigate('#/', true);
+    if (page !== 'home') navigate('#/', true);
   }
 }
 

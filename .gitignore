@@ -24,3 +24,5 @@ workspace/
 # 前端
 frontend/web/node_modules/
 frontend/web/dist/
+frontend/web/test-results/
+frontend/web/playwright-report/

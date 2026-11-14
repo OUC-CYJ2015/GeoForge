@@ -31,6 +31,9 @@ public:
     // 正在运行中的项目 id（可能空）
     std::vector<std::string> runningIds();
 
+    // 排队中 + 运行中的任务数（配额用）
+    std::size_t pendingCount();
+
 private:
     void workerMain();
     void executeOne(const std::string& id);

@@ -43,6 +43,7 @@ export function toast(message, type = 'info', duration = 2800) {
 export function confirmDialog(title, body, confirmText = '确定', cancelText = '取消') {
   return new Promise((resolve) => {
     const mask = document.createElement('div');
+    mask.dataset.dialog = 'confirm';
     Object.assign(mask.style, {
       position: 'absolute', inset: 0, zIndex: 9998,
       background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -65,6 +66,7 @@ export function confirmDialog(title, body, confirmText = '确定', cancelText = 
     const mkBtn = (text, primary, onClick) => {
       const btn = document.createElement('button');
       btn.textContent = text;
+      btn.dataset.action = primary ? 'confirm' : 'cancel';
       Object.assign(btn.style, {
         padding: '6px 14px', border: primary ? '1px solid #E9A23B' : '1px solid #22303D',
         background: primary ? 'rgba(233,162,59,0.15)' : '#141A22', color: '#D9E2EC',
@@ -88,6 +90,7 @@ export function confirmDialog(title, body, confirmText = '确定', cancelText = 
 
 export function openProgressPanel() {
   const mask = document.createElement('div');
+  mask.dataset.dialog = 'progress';
   Object.assign(mask.style, {
     position: 'absolute', inset: 0, zIndex: 9997,
     background: 'rgba(0,0,0,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center',

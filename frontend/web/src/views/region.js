@@ -309,17 +309,26 @@ export async function mountRegion() {
     const progress = openProgressPanel();
     let currentPhase = '';
 
-    const removeHandler = await createProjectWithJob({ name, region: ring, params }, (update) => {
-      currentPhase = update.phase || currentPhase;
-      renderProgressPanel(progress.box, name, update, currentPhase);
-      if (update.phase === 'ready') {
-        setTimeout(() => { progress.mask.remove(); navigate(`#/project/${progress._pid}`); }, 600);
-      } else if (update.phase === 'cancelled') {
-        setTimeout(() => progress.mask.remove(), 400);
-      } else if (update.phase === 'failed') {
-        setTimeout(() => progress.mask.remove(), 400);
-      }
-    });
+    let removeHandler;
+    try {
+      removeHandler = await createProjectWithJob({ name, region: ring, params }, (update) => {
+        currentPhase = update.phase || currentPhase;
+        renderProgressPanel(progress.box, name, update, currentPhase);
+        if (update.phase === 'ready') {
+          setTimeout(() => { progress.mask.remove(); navigate(`#/project/${progress._pid}`); }, 600);
+        } else if (update.phase === 'cancelled') {
+          setTimeout(() => progress.mask.remove(), 400);
+        } else if (update.phase === 'failed') {
+          setTimeout(() => progress.mask.remove(), 400);
+        }
+      });
+    } catch (e) {
+      progress.mask.remove();
+      toast(e.code === 'UNAUTHORIZED'
+        ? '需要访问令牌：请在 URL 后添加 ?token=...'
+        : `创建项目失败：${e.message}`, 'error', 4000);
+      return;
+    }
 
     // 保存取消 / 清理
     progress.mask.addEventListener('click', (e) => {
@@ -377,7 +386,7 @@ function setMode(m) {
   document.querySelectorAll('[data-tool]').forEach(btn => {
     const t = btn.dataset.tool;
     btn.classList.toggle('active', t === m);
-    btn.disabled = t === 'clear' || t === 'kml';
+    btn.disabled = t === 'clear';
   });
   if (m === 'rect') toast('点击两次确定矩形对角', 'info', 1800);
   if (m === 'poly') toast('单击落点，双击 / 右键结束；Esc 取消，Backspace 撤销', 'info', 2400);

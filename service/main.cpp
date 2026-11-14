@@ -3,8 +3,7 @@
 // 前端 dist 自动识别、TIN 可视化测试台接口保留。
 
 #include "geoforge/tin/cdt.h"
-#include "project_store.h"
-#include "job_runner.h"
+#include "workspace.h"
 #include "api.h"
 
 #include "geoforge/error_codes.h"
@@ -17,6 +16,7 @@
 #endif
 
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -144,6 +144,16 @@ void sendJson(httplib::Response& res, int status, const json& body) {
     res.set_content(body.dump(), "application/json; charset=utf-8");
 }
 
+std::string envOr(const char* name, const std::string& fallback = {}) {
+    const char* v = std::getenv(name);
+    return (v && *v) ? std::string(v) : fallback;
+}
+
+bool isLoopbackHost(const std::string& host) {
+    return host == "127.0.0.1" || host == "localhost" ||
+           host == "::1" || host == "0:0:0:0:0:0:0:1";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -155,6 +165,7 @@ int main(int argc, char** argv) {
     int port = 8080;
     std::string webRoot = GEOFORGE_WEB_ROOT;
     std::string projectsRoot = GEOFORGE_PROJECTS_ROOT_DEFAULT;
+    std::string authToken = envOr("GEOFGE_SERVICE_TOKEN");
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -169,16 +180,29 @@ int main(int argc, char** argv) {
         else if (arg == "--host") host = next("--host");
         else if (arg == "--web-root") webRoot = next("--web-root");
         else if (arg == "--workspace") projectsRoot = next("--workspace");
+        else if (arg == "--token") authToken = next("--token");
         else {
             std::cerr << "用法: geoforge-service [--host 127.0.0.1] [--port 8080]\n"
-                      << "                       [--web-root PATH] [--workspace PATH]\n";
+                      << "                       [--web-root PATH] [--workspace PATH]\n"
+                      << "                       [--token TOKEN]\n";
             return 2;
         }
+    }
+
+    // 工作区：默认工作区根为 --workspace；GEOFGE_WORKSPACES 可配置多工作区与配额。
+    auto workspaces = geoforge::service::WorkspaceRegistry::create(projectsRoot, authToken);
+
+    // 访问令牌：监听非本机地址时必须启用鉴权；本机未设置时保留便捷开发模式。
+    if (!workspaces.authEnabled() && !isLoopbackHost(host)) {
+        std::cerr << "[geo] 拒绝启动：监听 " << host << " 时必须提供访问令牌。\n"
+                  << "      请使用 --token <token> 或设置 GEOFGE_SERVICE_TOKEN / GEOFGE_WORKSPACES。\n";
+        return 2;
     }
 
     // 项目根目录
     std::error_code ec;
     fs::create_directories(projectsRoot, ec);
+    workspaces.startAll();
 
     // 前端静态目录：dist 优先
     std::string serveRoot = webRoot;
@@ -191,15 +215,7 @@ int main(int argc, char** argv) {
                   << "  （如需最新前端请先 cd frontend/web && npm run build）\n";
     }
 
-    // 项目存储 + 启动扫描
-    geoforge::service::ProjectStore store(projectsRoot);
-    store.reloadFromDisk();
-    auto list = store.listAll();
-    std::cout << "[geo] 项目根: " << projectsRoot << "  (已加载 " << list.size() << " 个项目)\n";
-
-    // 异步作业队列（单串行 worker）
-    geoforge::service::JobRunner runner(store, projectsRoot);
-    runner.start();
+    // 工作区已在上方启动：扫描项目并启动各自队列
 
     httplib::Server svr;
 
@@ -210,6 +226,9 @@ int main(int argc, char** argv) {
     svr.Get("/api/v1/health", [](const httplib::Request&, httplib::Response& res) {
         sendJson(res, 200, {{"ok", true}, {"service", "geoforge-service"}, {"version", "0.2.0"}});
     });
+
+    // /api/* 访问令牌校验（健康检查除外）
+    geoforge::service::registerAuthGuard(svr, workspaces);
 
     // TIN 测试台接口（保留）
     svr.Post("/api/tin/triangulate", [](const httplib::Request& req, httplib::Response& res) {
@@ -222,19 +241,25 @@ int main(int argc, char** argv) {
     });
 
     // Phase 2：项目 API
-    geoforge::service::registerProjectRoutes(svr, store, runner, projectsRoot);
+    geoforge::service::registerProjectRoutes(svr, workspaces);
 
     // 静态托管
     if (!svr.set_mount_point("/", serveRoot)) {
         std::cerr << "静态目录不可用: " << serveRoot << "\n";
-        runner.stop();
+        workspaces.stopAll();
         return 1;
     }
 
     std::cout << "geoforge-service 已启动: http://" << host << ':' << port
               << "  (静态目录: " << serveRoot << ")\n";
+    if (!workspaces.authEnabled()) {
+        std::cout << "[geo] 鉴权：未启用（仅本机开发模式，单工作区）\n";
+    } else {
+        std::cout << "[geo] 鉴权：已启用（" << workspaces.size()
+                  << " 个工作区；Bearer / X-GeoForge-Token / ?token=）\n";
+    }
 
     bool ok = svr.listen(host, port);
-    runner.stop();
+    workspaces.stopAll();
     return ok ? 0 : 1;
 }

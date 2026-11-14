@@ -5,10 +5,16 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <mutex>
+#include <sstream>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -36,6 +42,15 @@ void sendJson(httplib::Response& res, int status, const json& body) {
 }
 void sendErr(httplib::Response& res, int status, const std::string& code, const std::string& msg) {
     sendJson(res, status, {{"ok", false}, {"error", {{"code", code}, {"message", msg}}}});
+}
+
+// 按请求令牌解析工作区；令牌无效时直接返回 401。
+WorkspaceRuntime* workspaceOf(WorkspaceRegistry& registry,
+                              const httplib::Request& req,
+                              httplib::Response& res) {
+    auto* rt = registry.runtimeFor(req);
+    if (!rt) sendErr(res, 401, "UNAUTHORIZED", "缺少或无效的访问令牌");
+    return rt;
 }
 
 std::string readFile(const fs::path& p) {
@@ -88,31 +103,124 @@ std::vector<unsigned char> base64Decode(const std::string& in) {
     return out;
 }
 
+// ---------- SSE ----------
+struct SseState {
+    std::string id;
+    std::string eventsPath;
+    std::uint64_t offset = 0;
+    std::uint64_t lastSeq = 0;
+    std::uint64_t fallbackSeq = 0;
+    bool resume = false;
+    bool hello = false;
+    bool done = false;
+    bool terminal = false;
+    std::string pending;
+    std::chrono::steady_clock::time_point lastPing{};
+    std::chrono::steady_clock::time_point terminalSince{};
+};
+
+bool writeSse(httplib::DataSink& sink, const std::string& text) {
+    return sink.write(text.data(), text.size());
+}
+
+json statusSnapshot(const ProjectMeta& m) {
+    json j = {
+        {"id", m.id},
+        {"status", statusToString(m.status)},
+        {"phase", m.phase},
+        {"progress", m.progress},
+        {"message", m.message},
+        {"updatedAt", m.updatedAtIso},
+    };
+    if (!m.errorCode.empty()) {
+        j["error"] = {{"code", m.errorCode}, {"message", m.errorMessage}};
+    }
+    return j;
+}
+
+// 从 events.jsonl 的当前偏移读出完整行，转成 SSE progress 事件。
+bool pumpEvents(SseState& st, httplib::DataSink& sink) {
+    std::ifstream f(st.eventsPath, std::ios::binary);
+    if (f) {
+        f.seekg(0, std::ios::end);
+        const std::streamoff end = f.tellg();
+        if (end > static_cast<std::streamoff>(st.offset)) {
+            f.seekg(static_cast<std::streamoff>(st.offset));
+            std::string chunk((std::istreambuf_iterator<char>(f)),
+                              std::istreambuf_iterator<char>());
+            st.offset += chunk.size();
+            st.pending += chunk;
+        }
+    }
+
+    std::size_t pos = 0;
+    while ((pos = st.pending.find('\n')) != std::string::npos) {
+        std::string line = st.pending.substr(0, pos);
+        st.pending.erase(0, pos + 1);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+
+        std::uint64_t seq = st.fallbackSeq++;
+        try {
+            const json j = json::parse(line);
+            if (j.contains("seq") && j["seq"].is_number_unsigned()) {
+                seq = j["seq"].get<std::uint64_t>();
+            }
+        } catch (...) { continue; }
+
+        if (st.resume && seq <= st.lastSeq) continue;
+        st.lastSeq = seq;
+
+        std::string frame = "id: " + std::to_string(seq) +
+                            "\nevent: progress\ndata: " + line + "\n\n";
+        if (!writeSse(sink, frame)) return false;
+    }
+    return true;
+}
+
 } // namespace
 
-void registerProjectRoutes(httplib::Server& svr,
-                           ProjectStore& store,
-                           JobRunner& runner,
-                           const std::string& projectsRoot) {
+void registerProjectRoutes(httplib::Server& svr, WorkspaceRegistry& registry) {
 
-    svr.Get("/api/v1/capabilities", [](const httplib::Request&, httplib::Response& res) {
+    svr.Get("/api/v1/capabilities", [&registry](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        const WorkspaceConfig& cfg = rt->config();
+        const WorkspaceUsage usage = rt->usage();
+
         json cap;
         cap["version"] = "0.1.0";
         cap["terrainDemLevelRange"] = json::array({1, 23});
         cap["imageLevelRange"] = json::array({1, 22});
         cap["imagerySources"] = json::array({"ArcGIS", "OSM", "天地图（注）"});
         cap["maxTiles"] = 4096;
+        cap["workspace"] = {
+            {"id", cfg.id},
+            {"quota", {{"maxProjects", cfg.quota.maxProjects},
+                       {"maxQueuedJobs", cfg.quota.maxQueuedJobs},
+                       {"maxDiskMb", cfg.quota.maxDiskMb}}},
+            {"usage", {{"projects", usage.projects},
+                       {"queuedJobs", usage.queuedJobs},
+                       {"diskBytes", usage.diskBytes}}},
+        };
         sendJson(res, 200, {{"ok", true}, {"capabilities", cap}});
     });
 
-    svr.Get("/api/v1/projects", [&store](const httplib::Request&, httplib::Response& res) {
+    svr.Get("/api/v1/projects", [&registry](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        auto& store = rt->store();
         auto list = store.listAll();
         json arr = json::array();
         for (const auto& p : list) arr.push_back(p.toJson());
-        sendJson(res, 200, {{"ok", true}, {"projects", arr}});
+        sendJson(res, 200, {{"ok", true}, {"workspace", rt->config().id}, {"projects", arr}});
     });
 
-    svr.Post("/api/v1/projects", [&store, &runner](const httplib::Request& req, httplib::Response& res) {
+    svr.Post("/api/v1/projects", [&registry](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        auto& store = rt->store();
+        auto& runner = rt->runner();
         json body;
         try { body = json::parse(req.body); }
         catch (const std::exception& e) { sendErr(res, 400, "BAD_JSON", std::string("JSON 解析失败: ") + e.what()); return; }
@@ -139,18 +247,27 @@ void registerProjectRoutes(httplib::Server& svr,
 
         json params = body.contains("params") && body["params"].is_object() ? body["params"] : json::object();
 
+        std::unique_lock<std::mutex> admission(rt->admissionMutex());
+        std::string quotaMessage;
+        const std::string quotaCode = rt->checkQuota(quotaMessage);
+        if (!quotaCode.empty()) { sendErr(res, 429, quotaCode, quotaMessage); return; }
+
         auto meta = store.create(name, body["region"], params);
         sendJson(res, 201, {{"ok", true}, {"project", meta.toJson()}});
 
         runner.enqueue(meta.id);
     });
 
-    svr.Get(R"(/api/v1/projects/([^/]+))", [&store](const httplib::Request& req, httplib::Response& res) {
+    svr.Get(R"(/api/v1/projects/([^/]+))", [&registry](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        auto& store = rt->store();
         std::string id = req.matches[1].str();
         if (!isValidProjectId(id)) { sendErr(res, 404, "NOT_FOUND", "项目不存在"); return; }
         auto meta = store.get(id);
         if (meta.id.empty()) { sendErr(res, 404, "NOT_FOUND", "项目不存在"); return; }
         json out = meta.toJson();
+        out["workspace"] = rt->config().id;
         out["terrainUrl"] = "/api/v1/projects/" + id + "/tiles/";
         out["imageryUrl"] = "/api/v1/projects/" + id + "/artifacts/imagery.jpg";
         out["terrainMeshUrl"] = "/api/v1/projects/" + id + "/artifacts/terrain.mesh";
@@ -173,14 +290,102 @@ void registerProjectRoutes(httplib::Server& svr,
         sendJson(res, 200, {{"ok", true}, {"project", out}});
     });
 
-    svr.Post(R"(/api/v1/projects/([^/]+)/cancel)", [&runner](const httplib::Request& req, httplib::Response& res) {
+    // ---- SSE 进度流 ----
+    // 首次连接推送 snapshot + 后续增量；项目进入终态后发送 done 并关闭。
+    // 断线重连时可用 Last-Event-ID（或 ?since=N）补发遗漏事件。
+    svr.Get(R"(/api/v1/projects/([^/]+)/events)", [&registry](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        auto& store = rt->store();
+        const std::string id = req.matches[1].str();
+        if (!isValidProjectId(id)) { sendErr(res, 404, "NOT_FOUND", "项目不存在"); return; }
+        auto meta = store.get(id);
+        if (meta.id.empty()) { sendErr(res, 404, "NOT_FOUND", "项目不存在"); return; }
+
+        auto st = std::make_shared<SseState>();
+        st->id = id;
+        st->eventsPath = (fs::path(store.root()) / id / "events.jsonl").string();
+        st->lastPing = std::chrono::steady_clock::now();
+
+        std::string lastId = req.get_header_value("Last-Event-ID");
+        if (lastId.empty()) lastId = req.get_param_value("since");
+        if (!lastId.empty()) {
+            try {
+                st->lastSeq = std::stoull(lastId);
+                st->resume = true;
+            } catch (...) { /* 非法断点则从头回放 */ }
+        } else {
+            // 首次连接只看 snapshot + 后续增量；历史事件由项目详情接口提供。
+            std::error_code ec;
+            const auto size = fs::file_size(st->eventsPath, ec);
+            if (!ec) st->offset = static_cast<std::uint64_t>(size);
+        }
+
+        res.status = 200;
+        res.set_header("Cache-Control", "no-cache");
+        res.set_header("X-Accel-Buffering", "no");
+        res.set_chunked_content_provider(
+            "text/event-stream; charset=utf-8",
+            [st, &store](std::size_t, httplib::DataSink& sink) {
+                if (st->done) return false;
+                const auto now = std::chrono::steady_clock::now();
+
+                if (!st->hello) {
+                    st->hello = true;
+                    if (!writeSse(sink, "retry: 2000\n\n")) return false;
+                    const auto m = store.get(st->id);
+                    if (!writeSse(sink, "event: snapshot\ndata: " +
+                                        statusSnapshot(m).dump() + "\n\n")) {
+                        return false;
+                    }
+                }
+
+                if (!pumpEvents(*st, sink)) return false;
+
+                const auto m = store.get(st->id);
+                const bool terminal = m.status == ProjectStatus::Ready ||
+                                      m.status == ProjectStatus::Failed ||
+                                      m.status == ProjectStatus::Cancelled;
+                if (terminal) {
+                    if (!st->terminal) {
+                        st->terminal = true;
+                        st->terminalSince = now;
+                    } else if (now - st->terminalSince >= std::chrono::milliseconds(300)) {
+                        // 终态后留出宽限期，确保最后一条事件已经落盘。
+                        if (!writeSse(sink, "event: done\ndata: " +
+                                            statusSnapshot(m).dump() + "\n\n")) {
+                            return false;
+                        }
+                        st->done = true;
+                        if (sink.done) sink.done();
+                        return true;
+                    }
+                } else if (now - st->lastPing >= std::chrono::seconds(15)) {
+                    st->lastPing = now;
+                    if (!writeSse(sink, ": ping\n\n")) return false;
+                }
+
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                return true;
+            });
+    });
+
+    svr.Post(R"(/api/v1/projects/([^/]+)/cancel)", [&registry](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        auto& runner = rt->runner();
         std::string id = req.matches[1].str();
         if (!isValidProjectId(id)) { sendErr(res, 404, "NOT_FOUND", "项目不存在"); return; }
+        if (rt->store().get(id).id.empty()) { sendErr(res, 404, "NOT_FOUND", "项目不存在"); return; }
         runner.cancel(id);
         sendJson(res, 200, {{"ok", true}});
     });
 
-    svr.Delete(R"(/api/v1/projects/([^/]+))", [&store, &runner](const httplib::Request& req, httplib::Response& res) {
+    svr.Delete(R"(/api/v1/projects/([^/]+))", [&registry](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        auto& store = rt->store();
+        auto& runner = rt->runner();
         std::string id = req.matches[1].str();
         if (!isValidProjectId(id)) { sendErr(res, 404, "NOT_FOUND", "项目不存在"); return; }
         auto running = runner.runningIds();
@@ -191,7 +396,11 @@ void registerProjectRoutes(httplib::Server& svr,
         sendJson(res, 200, {{"ok", true}});
     });
 
-    svr.Put(R"(/api/v1/projects/([^/]+)/thumbnail)", [&store, &projectsRoot](const httplib::Request& req, httplib::Response& res) {
+    svr.Put(R"(/api/v1/projects/([^/]+)/thumbnail)", [&registry](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        auto& store = rt->store();
+        const std::string& projectsRoot = rt->config().root;
         std::string id = req.matches[1].str();
         if (!isValidProjectId(id)) { sendErr(res, 404, "NOT_FOUND", "项目不存在"); return; }
         if (store.get(id).id.empty()) { sendErr(res, 404, "NOT_FOUND", "项目不存在"); return; }
@@ -214,7 +423,10 @@ void registerProjectRoutes(httplib::Server& svr,
         sendJson(res, 200, {{"ok", true}});
     });
 
-    svr.Get(R"(/api/v1/projects/([^/]+)/artifacts/([^/]+))", [&projectsRoot](const httplib::Request& req, httplib::Response& res) {
+    svr.Get(R"(/api/v1/projects/([^/]+)/artifacts/([^/]+))", [&registry](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        const std::string& projectsRoot = rt->config().root;
         std::string id = req.matches[1].str();
         std::string file = req.matches[2].str();
         if (!isValidProjectId(id) || file.find("..") != std::string::npos || file.find('/') != std::string::npos || file.find('\\') != std::string::npos) {
@@ -225,7 +437,10 @@ void registerProjectRoutes(httplib::Server& svr,
         res.set_content(readFile(p), contentTypeOf(p.extension().string()));
     });
 
-    svr.Get(R"(/api/v1/projects/([^/]+)/thumbnail.jpg)", [&projectsRoot](const httplib::Request& req, httplib::Response& res) {
+    svr.Get(R"(/api/v1/projects/([^/]+)/thumbnail.jpg)", [&registry](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        const std::string& projectsRoot = rt->config().root;
         std::string id = req.matches[1].str();
         if (!isValidProjectId(id)) { res.status = 404; return; }
         fs::path p = fs::path(projectsRoot) / id / "thumbnail.jpg";
@@ -238,7 +453,10 @@ void registerProjectRoutes(httplib::Server& svr,
     constexpr std::uint32_t kTerrainAssetId = 1;
 
     svr.Get(R"(/api/v1/projects/([^/]+)/tiles/layer.json)",
-        [&projectsRoot, kTerrainAssetId](const httplib::Request& req, httplib::Response& res) {
+        [&registry, kTerrainAssetId](const httplib::Request& req, httplib::Response& res) {
+            auto* rt = workspaceOf(registry, req, res);
+            if (!rt) return;
+            const std::string& projectsRoot = rt->config().root;
             std::string id = req.matches[1].str();
             if (!isValidProjectId(id)) { res.status = 404; return; }
 
@@ -299,7 +517,10 @@ void registerProjectRoutes(httplib::Server& svr,
         });
 
     svr.Get(R"(/api/v1/projects/([^/]+)/tiles/(\d+)/(\d+)/(\d+)\.terrain)",
-        [&projectsRoot, kTerrainAssetId](const httplib::Request& req, httplib::Response& res) {
+        [&registry, kTerrainAssetId](const httplib::Request& req, httplib::Response& res) {
+            auto* rt = workspaceOf(registry, req, res);
+            if (!rt) return;
+            const std::string& projectsRoot = rt->config().root;
             std::string id = req.matches[1].str();
             if (!isValidProjectId(id)) { res.status = 404; return; }
             std::uint32_t level = std::stoul(req.matches[2].str());
@@ -314,6 +535,27 @@ void registerProjectRoutes(httplib::Server& svr,
             if (!fs::exists(p)) { res.status = 404; return; }
             res.set_content(readFile(p), "application/vnd.quantized-mesh");
         });
+}
+
+void registerAuthGuard(httplib::Server& svr, WorkspaceRegistry& registry) {
+    if (!registry.authEnabled()) return;
+    svr.set_pre_routing_handler([&registry](const httplib::Request& req, httplib::Response& res) {
+        if (req.path.rfind("/api/", 0) != 0) {
+            return httplib::Server::HandlerResponse::Unhandled;
+        }
+        // 健康检查保持公开，便于探活与启动脚本。
+        if (req.path == "/api/health" || req.path == "/api/v1/health") {
+            return httplib::Server::HandlerResponse::Unhandled;
+        }
+
+        if (registry.resolveToken(requestToken(req))) {
+            return httplib::Server::HandlerResponse::Unhandled;
+        }
+
+        res.set_header("WWW-Authenticate", "Bearer realm=\"GeoForge\"");
+        sendErr(res, 401, "UNAUTHORIZED", "缺少或无效的访问令牌");
+        return httplib::Server::HandlerResponse::Handled;
+    });
 }
 
 } // namespace geoforge::service

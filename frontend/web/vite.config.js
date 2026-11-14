@@ -18,5 +18,12 @@ export default defineConfig({
   },
   optimizeDeps: {
     exclude: ['cesium'],
+    // Cesium 依赖的 CJS 包需要预构建，否则 dev 模式下缺少 default 导出
+    include: [
+      'mersenne-twister', 'urijs', 'pako', 'grapheme-splitter',
+      'ktx-parse', 'lerc', 'topojson-client', 'rbush', 'jsep', 'bitmap-sdf',
+      'nosleep.js', 'earcut', 'autolinker', 'dompurify', 'draco3d',
+      'kdbush', 'meshoptimizer', 'protobufjs', '@tweenjs/tween.js',
+    ],
   },
 });

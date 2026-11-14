@@ -14,8 +14,7 @@ export async function mountHome() {
 
   // 清理上一次 home 挂载的 DOM
   const root = document.getElementById('uiRoot');
-  const old = root.querySelector('[data-view="home"]');
-  if (old) old.remove();
+  root.querySelectorAll('[data-view="home"]').forEach(n => n.remove());
 
   // ---- 顶栏 ----
   const topBar = document.createElement('div');
@@ -37,6 +36,7 @@ export async function mountHome() {
 
   // ---- 左侧项目栏 ----
   const side = document.createElement('div');
+  side.dataset.view = 'home';
   side.className = 'side';
   side.innerHTML = `
     <div class="side-inner">
@@ -52,12 +52,14 @@ export async function mountHome() {
 
   // ---- 空状态 / 底部提示 ----
   const emptyHint = document.createElement('div');
+  emptyHint.dataset.view = 'home';
   emptyHint.className = 'empty-hint hidden';
   emptyHint.innerHTML = `<div class="empty-dot"></div><div class="empty-title">还没有项目</div><div class="empty-sub">点击右上角 <b>+ 新建项目</b> 开始圈定区域</div>`;
   root.appendChild(emptyHint);
 
   // 状态条（鼠标经纬度）
   const statusBar = document.createElement('div');
+  statusBar.dataset.view = 'home';
   statusBar.className = 'statusbar';
   statusBar.innerHTML = `
     <span id="mouseCoord">经度 — 纬度 —</span>
@@ -192,7 +194,14 @@ export async function mountHome() {
   document.getElementById('search').addEventListener('input', render);
 
   // 数据初始化
-  projects = await getProjects();
+  try {
+    projects = await getProjects();
+  } catch (e) {
+    projects = [];
+    toast(e.code === 'UNAUTHORIZED'
+      ? '需要访问令牌：请在 URL 后添加 ?token=...'
+      : `加载项目失败：${e.message}`, 'error', 4000);
+  }
   render();
 
   return {

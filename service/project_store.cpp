@@ -31,17 +31,28 @@ std::string nowIsoUtc() {
     std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
     return buf;
 }
-std::string tsHms() {
-    auto t = std::time(nullptr);
-    std::tm tm;
-#if defined(_WIN32)
-    gmtime_s(&tm, &t);
-#else
-    gmtime_r(&t, &tm);
-#endif
-    char buf[16];
-    std::strftime(buf, sizeof(buf), "%H:%M:%S", &tm);
-    return buf;
+
+// 读取 events.jsonl，返回下一个可用序号：优先用最后一条的 seq + 1，
+// 历史文件没有 seq（旧版本）时退化为行数。
+std::uint64_t nextSeqFromFile(const fs::path& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return 0;
+    std::uint64_t lines = 0;
+    std::uint64_t maxSeq = 0;
+    bool hasSeq = false;
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.empty() || line == "\r") continue;
+        ++lines;
+        try {
+            auto j = json::parse(line);
+            if (j.contains("seq") && j["seq"].is_number_unsigned()) {
+                maxSeq = std::max(maxSeq, j["seq"].get<std::uint64_t>());
+                hasSeq = true;
+            }
+        } catch (...) { /* 忽略损坏行 */ }
+    }
+    return hasSeq ? maxSeq + 1 : lines;
 }
 } // namespace
 
@@ -142,6 +153,10 @@ void ProjectStore::reloadFromDisk() {
                 m.errorCode = "SERVICE_RESTARTED";
                 m.errorMessage = "服务重启，任务中断";
                 saveProjectLocked(m);
+            }
+            {
+                std::lock_guard<std::mutex> elk(eventMu_);
+                eventSeq_[m.id] = nextSeqFromFile(entry.path() / "events.jsonl");
             }
             projects_.push_back(std::move(m));
         } catch (...) { /* ignore corrupt file */ }
@@ -299,18 +314,21 @@ void ProjectStore::setSuccess(const std::string& id, json tiles) {
 void ProjectStore::appendEvent(const std::string& id, const std::string& level,
                                const std::string& phase, const std::string& message,
                                double progress) {
+    std::lock_guard<std::mutex> lk(eventMu_);
+    const std::uint64_t seq = eventSeq_[id]++;
     std::error_code ec;
     auto dir = fs::path(root_) / id;
     fs::create_directories(dir, ec);
-    std::ofstream out(dir / "events.jsonl", std::ios::app);
+    std::ofstream out(dir / "events.jsonl", std::ios::app | std::ios::binary);
     json j = {
+        {"seq", seq},
         {"ts", nowIsoUtc()},
-        {"hms", tsHms()},
         {"level", level},
-        {"phase", phase},
-        {"progress", progress},
         {"message", message},
     };
+    if (!phase.empty()) j["phase"] = phase;
+    // -1 表示该事件不推进进度，按 event.schema.json 省略该字段。
+    if (progress >= 0.0) j["progress"] = progress;
     out << j.dump() << '\n';
 }
 

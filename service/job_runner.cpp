@@ -115,6 +115,11 @@ std::vector<std::string> JobRunner::runningIds() {
     return out;
 }
 
+std::size_t JobRunner::pendingCount() {
+    std::lock_guard<std::mutex> lk(mu_);
+    return queue_.size() + runningCancels_.size();
+}
+
 void JobRunner::workerMain() {
     // 单串行 worker（maxConcurrent 默认 1）
     while (running_.load()) {
