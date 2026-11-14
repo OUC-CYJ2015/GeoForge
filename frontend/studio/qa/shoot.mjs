@@ -1,4 +1,4 @@
-﻿import { chromium } from 'playwright-core'
+import { chromium } from 'playwright-core'
 import fs from 'node:fs'
 
 const out = 'F:/GeoForge/frontend/studio/qa'
@@ -20,10 +20,6 @@ async function shot(name) {
   await page.screenshot({ path: `${out}/${name}.png` })
   console.log('shot', name)
 }
-
-await page.goto('http://localhost:5183/#/', { waitUntil: 'networkidle' })
-await page.waitForTimeout(4000)
-await shot('01-library')
 
 await page.goto('http://localhost:5183/#/projects/gf-qilian/setup', { waitUntil: 'networkidle' })
 await page.waitForTimeout(3000)

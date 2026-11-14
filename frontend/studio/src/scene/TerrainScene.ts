@@ -119,7 +119,7 @@ export class TerrainScene {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 0.98
-    this.renderer.setClearColor(0x0a0d0b, 1)
+    this.renderer.setClearColor(0x070a0e, 1)
     this.renderer.domElement.style.display = 'block'
     this.renderer.domElement.style.width = '100%'
     this.renderer.domElement.style.height = '100%'
@@ -150,7 +150,7 @@ export class TerrainScene {
     this.material = createTerrainMaterial()
     this.scene.add(this.terrainGroup)
 
-    const accent = 0xf26b3c
+    const accent = 0xf2a33c
     this.boundaryLine = new THREE.Line(
       new THREE.BufferGeometry(),
       new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: 0.85 }),
@@ -529,9 +529,9 @@ export class TerrainScene {
       const y = data.positions[idx * 3 + 1]
       const z = data.positions[idx * 3 + 2]
       positions.push(x, y, z)
-      colors.push(0.2, 0.21, 0.18)
+      colors.push(0.19, 0.21, 0.24)
       positions.push(x, y - depth, z)
-      colors.push(0.035, 0.045, 0.045)
+      colors.push(0.03, 0.04, 0.06)
     }
     for (let i = 0; i < n; i++) {
       const a = i * 2
@@ -664,21 +664,26 @@ export class TerrainScene {
 
   destroy() {
     this.disposed = true
-    this.renderer.setAnimationLoop(null)
-    this.resizeObserver?.disconnect()
-    this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove)
-    this.renderer.domElement.removeEventListener('pointerleave', this.onPointerLeave)
-    this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown)
-    this.controls.dispose()
-    this.sky.dispose()
-    this.terrainMesh?.geometry.dispose()
-    this.material.dispose()
-    this.imagery?.dispose()
-    this.boundaryLine.geometry.dispose()
-    ;(this.boundaryLine.material as THREE.Material).dispose()
-    this.skirt?.geometry.dispose()
-    ;(this.skirt?.material as THREE.Material | undefined)?.dispose()
-    this.renderer.dispose()
-    this.renderer.domElement.remove()
+    try {
+      this.renderer.setAnimationLoop(null)
+      this.resizeObserver?.disconnect()
+      this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove)
+      this.renderer.domElement.removeEventListener('pointerleave', this.onPointerLeave)
+      this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown)
+      this.controls.dispose()
+      this.sky.dispose()
+      this.terrainMesh?.geometry.dispose()
+      this.material.dispose()
+      this.imagery?.dispose()
+      this.boundaryLine.geometry.dispose()
+      ;(this.boundaryLine.material as THREE.Material).dispose()
+      this.skirt?.geometry.dispose()
+      ;(this.skirt?.material as THREE.Material | undefined)?.dispose()
+      this.renderer.dispose()
+    } catch (err) {
+      console.warn('[terrain] dispose error:', err)
+    } finally {
+      this.renderer.domElement.remove()
+    }
   }
 }

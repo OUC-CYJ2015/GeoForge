@@ -19,7 +19,7 @@ const props = withDefaults(
     compact?: boolean
     accent?: string
   }>(),
-  { interactive: false, showHandles: true, compact: false, accent: '#f26b3c' },
+  { interactive: false, showHandles: true, compact: false, accent: '#f2a33c' },
 )
 
 const emit = defineEmits<{ (e: 'update:extent', v: Extent): void }>()
@@ -170,7 +170,7 @@ function handlePositions() {
 function draw() {
   if (!ctx) return
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.fillStyle = '#0a0e0c'
+  ctx.fillStyle = '#0a0f14'
   ctx.fillRect(0, 0, W, H)
 
   const z = Math.round(view.zoom)
@@ -184,7 +184,7 @@ function draw() {
   const max = 2 ** z
 
   ctx.save()
-  ctx.filter = 'saturate(0.38) brightness(0.62) contrast(1.08)'
+  ctx.filter = 'saturate(0.85) brightness(0.78) contrast(1.05)'
   for (let ty = y0; ty <= y1; ty++) {
     if (ty < 0 || ty >= max) continue
     for (let tx = x0; tx <= x1; tx++) {
@@ -202,9 +202,9 @@ function draw() {
 
   // 压暗 + 暗角，保证前景信息可读
   const gradient = ctx.createLinearGradient(0, 0, 0, H)
-  gradient.addColorStop(0, 'rgba(8,12,10,0.62)')
-  gradient.addColorStop(0.45, 'rgba(8,12,10,0.18)')
-  gradient.addColorStop(1, 'rgba(8,12,10,0.72)')
+  gradient.addColorStop(0, 'rgba(8, 12, 16,0.62)')
+  gradient.addColorStop(0.45, 'rgba(8, 12, 16,0.18)')
+  gradient.addColorStop(1, 'rgba(8, 12, 16,0.72)')
   ctx.fillStyle = gradient
   ctx.fillRect(0, 0, W, H)
 
@@ -213,7 +213,7 @@ function draw() {
   const lonSpan = Math.max(0.02, extWidthDeg())
   const step = lonSpan > 20 ? 10 : lonSpan > 8 ? 5 : lonSpan > 3 ? 1 : lonSpan > 0.8 ? 0.5 : 0.1
   ctx.lineWidth = 1
-  ctx.strokeStyle = 'rgba(160,178,164,0.10)'
+  ctx.strokeStyle = 'rgba(148, 178, 208,0.10)'
   ctx.beginPath()
   const latTop = worldYToLat(top, z)
   const latBottom = worldYToLat(top + H / scale, z)
@@ -273,7 +273,7 @@ function draw() {
     for (const p of points) {
       ctx.beginPath()
       ctx.arc(p.x, p.y, 4.6, 0, Math.PI * 2)
-      ctx.fillStyle = '#0c110e'
+      ctx.fillStyle = '#0b1017'
       ctx.fill()
       ctx.strokeStyle = accent
       ctx.lineWidth = 1.6
@@ -296,13 +296,13 @@ function drawPill(text: string, x: number, y: number) {
   if (!ctx) return
   ctx.font = '500 11px "IBM Plex Mono", ui-monospace, monospace'
   const w = ctx.measureText(text).width + 16
-  ctx.fillStyle = 'rgba(10,14,12,0.86)'
+  ctx.fillStyle = 'rgba(10, 15, 20,0.86)'
   roundRect(x - w / 2, y - 10, w, 20, 3)
   ctx.fill()
-  ctx.strokeStyle = 'rgba(160,178,164,0.22)'
+  ctx.strokeStyle = 'rgba(148, 178, 208,0.22)'
   ctx.lineWidth = 1
   ctx.stroke()
-  ctx.fillStyle = '#cfc9b8'
+  ctx.fillStyle = '#c4d2e2'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.fillText(text, x, y + 0.5)
@@ -493,7 +493,7 @@ defineExpose({ fit })
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #0a0e0c;
+  background: #0a0f14;
   touch-action: none;
 }
 .mapcanvas canvas {
@@ -511,7 +511,7 @@ defineExpose({ fit })
   font-size: 10px;
   letter-spacing: 0.08em;
   color: var(--muted);
-  background: rgba(8, 12, 10, 0.8);
+  background: rgba(8, 12, 16, 0.8);
   border: 1px solid var(--line);
   padding: 3px 7px;
   border-radius: 2px;

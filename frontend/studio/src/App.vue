@@ -14,6 +14,8 @@ const sceneTarget = computed(() => {
   return first ? { name: 'scene', params: { id: first.id } } : { name: 'library' }
 })
 
+const isDashboard = computed(() => route.name === 'library')
+
 function newProject() {
   router.push({ name: 'library', query: { new: '1' } })
 }
@@ -21,7 +23,7 @@ function newProject() {
 
 <template>
   <div class="shell">
-    <aside class="rail">
+    <aside v-if="!isDashboard" class="rail">
       <router-link to="/" class="rail__brand" title="GeoForge Studio · 三维地形引擎">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <path d="M2 18c3.2-4.6 5.1-7 8-7s4.6 2.6 7 2.6c1.6 0 3.2-1 5-3" stroke="currentColor" stroke-width="1.2" opacity=".8" />
@@ -36,7 +38,7 @@ function newProject() {
           to="/"
           class="rail__item"
           :class="{ 'is-active': route.name === 'library' }"
-          title="项目库"
+          title="项目控制台"
         >
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
             <rect x="2.5" y="2.5" width="6" height="6" stroke="currentColor" stroke-width="1.2" />
@@ -75,9 +77,9 @@ function newProject() {
       </div>
     </aside>
 
-    <main class="page">
+    <main class="page" :class="{ 'page--full': isDashboard }">
       <router-view v-slot="{ Component }">
-        <transition name="fade" mode="out-in">
+        <transition name="fade" mode="out-in" :duration="220">
           <component :is="Component" />
         </transition>
       </router-view>

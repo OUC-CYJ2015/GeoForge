@@ -105,7 +105,7 @@ export async function buildImageryMosaic(options: MosaicOptions): Promise<THREE.
   canvas.height = size
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
-  ctx.fillStyle = '#12160f'
+  ctx.fillStyle = '#0b1017'
   ctx.fillRect(0, 0, size, size)
 
   let loaded = 0

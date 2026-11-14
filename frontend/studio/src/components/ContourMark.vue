@@ -2,8 +2,8 @@
   <svg class="contour" viewBox="0 0 320 260" fill="none" aria-hidden="true">
     <defs>
       <radialGradient id="peakGlow" cx="50%" cy="52%" r="50%">
-        <stop offset="0%" stop-color="#f06a3c" stop-opacity="0.22" />
-        <stop offset="100%" stop-color="#f06a3c" stop-opacity="0" />
+        <stop offset="0%" stop-color="#f2a33c" stop-opacity="0.22" />
+        <stop offset="100%" stop-color="#f2a33c" stop-opacity="0" />
       </radialGradient>
     </defs>
     <circle cx="158" cy="136" r="118" fill="url(#peakGlow)" />
@@ -32,6 +32,6 @@
 .contour {
   width: 100%;
   height: auto;
-  color: rgba(240, 106, 60, 0.55);
+  color: rgba(242, 163, 60, 0.55);
 }
 </style>

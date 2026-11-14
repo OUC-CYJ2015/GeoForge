@@ -1,12 +1,12 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
-import ProjectLibrary from '@/views/ProjectLibrary.vue'
+import DashboardHome from '@/views/DashboardHome.vue'
 import ProjectSetup from '@/views/ProjectSetup.vue'
 import SceneView from '@/views/SceneView.vue'
 
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
-    { path: '/', name: 'library', component: ProjectLibrary },
+    { path: '/', name: 'library', component: DashboardHome },
     { path: '/projects/:id/setup', name: 'setup', component: ProjectSetup },
     { path: '/projects/:id/scene', name: 'scene', component: SceneView },
     { path: '/:pathMatch(.*)*', redirect: '/' },

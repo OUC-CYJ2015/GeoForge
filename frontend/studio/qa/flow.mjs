@@ -17,7 +17,7 @@ await page.goto('http://localhost:5183/#/', { waitUntil: 'networkidle' })
 await page.waitForTimeout(2500)
 
 // 1. new project dialog
-await page.locator('.hero__actions .btn--primary').click()
+await page.locator('.actions .btn--primary').click()
 await page.waitForTimeout(1200)
 await page.screenshot({ path: `${out}/04-create-modal.png` })
 console.log('modal visible:', await page.locator('.modal').isVisible())
@@ -50,11 +50,11 @@ await page.screenshot({ path: `${out}/07-new-project-scene.png` })
 const sceneText = await page.evaluate(() => document.body.innerText.slice(0, 220))
 console.log('scene text:', sceneText.replace(/\n/g, ' | '))
 
-// 6. back to library
-await page.locator('.rail__item[title="项目库"]').click()
-await page.waitForTimeout(3000)
-await page.screenshot({ path: `${out}/08-library-after.png` })
-console.log('cards:', await page.locator('.card').count())
+// 6. back to dashboard
+await page.locator('.top__back').click()
+await page.waitForTimeout(3500)
+await page.screenshot({ path: `${out}/08-dashboard-after.png` })
+console.log('cards:', await page.locator('.pcard').count())
 
 console.log('errors:', errors.length ? errors.join('\n') : '(none)')
 await browser.close()

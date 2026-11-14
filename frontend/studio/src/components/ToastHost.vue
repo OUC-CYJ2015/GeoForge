@@ -30,7 +30,7 @@ import { toastState } from '@/lib/toast'
   gap: 10px;
   max-width: 380px;
   padding: 10px 14px;
-  background: rgba(14, 19, 15, 0.96);
+  background: rgba(10, 15, 20, 0.96);
   border: 1px solid var(--line);
   border-left: 2px solid var(--muted);
   font-size: 12.5px;
@@ -50,10 +50,10 @@ import { toastState } from '@/lib/toast'
   background: var(--ok);
 }
 .toast--warn {
-  border-left-color: #d9b26a;
+  border-left-color: #f2a33c;
 }
 .toast--warn .toast__mark {
-  background: #d9b26a;
+  background: #f2a33c;
 }
 .toast--error {
   border-left-color: var(--danger);

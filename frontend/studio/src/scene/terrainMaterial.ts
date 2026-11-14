@@ -100,7 +100,7 @@ export function createTerrainMaterial(): THREE.ShaderMaterial {
           float a5 = (1.0 - smoothstep(0.40, 1.25, line5)) * 0.48;
           float contour = clamp(max(a, a5), 0.0, 1.0);
           // 叠卫星影像时减弱等高线，避免「照片上画线」的脏感
-          col = mix(col, vec3(0.045, 0.055, 0.05), contour * (1.0 - 0.55 * uHasImagery));
+          col = mix(col, vec3(0.03, 0.05, 0.07), contour * (1.0 - 0.55 * uHasImagery));
         }
 
         // 光照：直射（受地形自阴影调制） + 天光 + 背光侧的冷色补光

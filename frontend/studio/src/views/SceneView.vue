@@ -125,6 +125,18 @@ async function hydrate(scene: TerrainScene, p: Project) {
   let usedService = false
 
   if (p.source === 'service' && p.serviceProjectId) {
+    // 下载未完成时服务端还没有瓦片：先等作业就绪，避免刚进场景就回退演示高程
+    if (p.status !== 'ready') {
+      terrainState.value = 'loading'
+      const ok = await waitForReady(p.id)
+      if (!ok) {
+        terrainState.value = 'failed'
+        toast('地形任务未完成，已先展示演示高程；完成后重新进入场景即可加载真实 DEM', 'warn', 6000)
+      }
+    }
+  }
+
+  if (p.source === 'service' && p.serviceProjectId && terrainState.value !== 'failed') {
     terrainState.value = 'loading'
     try {
       const result = await loadServiceTerrain({
@@ -181,9 +193,29 @@ async function loadMosaic(scene: TerrainScene, extent: Extent) {
   }
 }
 
+/** 轮询项目状态直到 ready/failed */
+async function waitForReady(projectId: string, timeoutMs = 180000) {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    const current = store.byId(projectId)
+    if (!current) return false
+    if (current.status === 'ready') return true
+    if (current.status === 'failed') return false
+    await new Promise((resolve) => window.setTimeout(resolve, 700))
+  }
+  return false
+}
+
 onBeforeUnmount(() => {
-  sceneRef.value?.destroy()
+  const scene = sceneRef.value
   sceneRef.value = null
+  if (!scene) return
+  try {
+    scene.destroy()
+  } catch (err) {
+    // 卸载阶段不能让异常冒泡，否则路由会卡在旧页面上
+    console.warn('[scene] dispose failed:', err)
+  }
 })
 
 function onTimeInput() {
@@ -316,7 +348,7 @@ const coordLabel = computed(() => {
     <template v-if="project && !webglError">
       <header class="top">
         <button class="top__back" @click="router.push({ name: 'library' })">
-          <span>←</span> 项目库
+          <span>←</span> 项目控制台
         </button>
         <div class="top__ident">
           <span class="eyebrow mono">{{ project.code }} · 三维场景</span>
@@ -490,7 +522,7 @@ const coordLabel = computed(() => {
   position: relative;
   height: 100vh;
   overflow: hidden;
-  background: #080b09;
+  background: #070a0e;
 }
 .scene-view__canvas {
   position: absolute;
@@ -503,7 +535,7 @@ const coordLabel = computed(() => {
   place-content: center;
   gap: 10px;
   text-align: center;
-  background: radial-gradient(circle at 50% 40%, #121814, #080b09 70%);
+  background: radial-gradient(circle at 50% 40%, #0d131a, #070a0e 70%);
 }
 .scene-view__fail .display {
   font-size: 34px;
@@ -526,7 +558,7 @@ const coordLabel = computed(() => {
   align-items: center;
   gap: 22px;
   padding: 14px 22px;
-  background: linear-gradient(180deg, rgba(6, 9, 7, 0.92), rgba(6, 9, 7, 0));
+  background: linear-gradient(180deg, rgba(6, 10, 14, 0.92), rgba(6, 10, 14, 0));
 }
 .top__back {
   display: inline-flex;
@@ -560,7 +592,7 @@ const coordLabel = computed(() => {
   flex-wrap: wrap;
 }
 .top__chips .chip {
-  background: rgba(8, 11, 9, 0.55);
+  background: rgba(8, 12, 16, 0.55);
   backdrop-filter: blur(6px);
 }
 .top__actions {
@@ -568,7 +600,7 @@ const coordLabel = computed(() => {
   gap: 6px;
 }
 .top__actions .btn {
-  background: rgba(8, 11, 9, 0.6);
+  background: rgba(8, 12, 16, 0.6);
   backdrop-filter: blur(6px);
 }
 
@@ -582,7 +614,7 @@ const coordLabel = computed(() => {
   z-index: 15;
   padding: 16px 16px 20px;
   overflow-y: auto;
-  background: rgba(10, 14, 11, 0.78);
+  background: rgba(10, 15, 20, 0.78);
   backdrop-filter: blur(14px);
   border: 1px solid var(--line);
   border-radius: 2px;
@@ -621,7 +653,7 @@ const coordLabel = computed(() => {
   padding: 6px 0;
 }
 .ctrl-row + .ctrl-row {
-  border-top: 1px dashed rgba(166, 184, 168, 0.08);
+  border-top: 1px dashed rgba(148, 178, 208, 0.08);
 }
 .switch.is-disabled {
   opacity: 0.4;
@@ -656,7 +688,7 @@ const coordLabel = computed(() => {
   align-items: center;
   gap: 9px;
   padding: 7px 12px;
-  background: rgba(8, 11, 9, 0.72);
+  background: rgba(8, 12, 16, 0.72);
   border: 1px solid var(--line);
   font-family: var(--font-mono);
   font-size: 9.5px;
@@ -682,10 +714,10 @@ const coordLabel = computed(() => {
   z-index: 18;
   max-width: 320px;
   padding: 7px 12px;
-  background: rgba(8, 11, 9, 0.72);
-  border: 1px solid rgba(217, 178, 106, 0.35);
+  background: rgba(8, 12, 16, 0.72);
+  border: 1px solid rgba(242, 163, 60, 0.35);
   font-size: 9.5px;
-  color: #d9b26a;
+  color: #f2a33c;
 }
 
 /* 底栏 */
@@ -699,7 +731,7 @@ const coordLabel = computed(() => {
   align-items: center;
   gap: 20px;
   padding: 11px 22px;
-  background: linear-gradient(0deg, rgba(6, 9, 7, 0.92), rgba(6, 9, 7, 0));
+  background: linear-gradient(0deg, rgba(6, 10, 14, 0.92), rgba(6, 10, 14, 0));
   font-size: 10px;
 }
 .bottom__coords {
@@ -719,14 +751,14 @@ const coordLabel = computed(() => {
 .bottom__scale-bar {
   position: relative;
   height: 8px;
-  border-bottom: 1px solid rgba(233, 227, 212, 0.55);
+  border-bottom: 1px solid rgba(230, 238, 247, 0.55);
 }
 .bottom__scale-bar span {
   position: absolute;
   bottom: 0;
   width: 1px;
   height: 6px;
-  background: rgba(233, 227, 212, 0.55);
+  background: rgba(230, 238, 247, 0.55);
 }
 .bottom__scale-bar span:first-child {
   left: 0;

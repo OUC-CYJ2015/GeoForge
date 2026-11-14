@@ -1,11 +1,15 @@
 # GeoForge Studio
 
-三维地形引擎前端：**GIS 项目库 → 范围与坐标系 → Three.js 三维地形场景（物理大气 / 体积云 / 光照）**。
+三维地形引擎前端：**GIS 项目控制台 → 范围与坐标系 → Three.js 三维地形场景（物理大气 / 体积云 / 光照）**。
+
+首页为全屏卫星地图工作台（参考 `F:\EIPower` 的 `DashboardPage`/`Map2D`）：地图上以标记展示项目位置，左侧项目清单、右下比例尺、
+底部选中项目卡片，点击标记或卡片进入三维设计。支持**地点/项目搜索**（Photon + 本地）与**路网图层**（Esri World Transportation），
+全站采用琥珀色 + 深蓝黑配色（与 EIPower 一致）。项目数据仍存在本地 `localStorage`，后续可切到服务端。
 
 本工程是 `GeoForge`（C++17 GIS 数据处理引擎）的前端工作台，位于 `frontend/studio`，与 `frontend/web`（CesiumJS 控制台）并存、互不影响。
 三维场景的天空与云参考 `F:\ThreeJS\vue3-threejs`（`src/components/water/VolumetricSky.ts`）的 takram 大气 + 体积云组合，并重写为「地形场景」版本。
 
-![项目库](qa/01-library.png)
+![项目控制台](qa/19-dashboard-closed.png)
 ![项目设置](qa/02-setup.png)
 ![三维场景](qa/09-scene-imagery.png)
 
@@ -50,16 +54,20 @@ cmake --build --preset windows-debug --target geoforge-service
 
 | 路由 | 页面 | 关键能力 |
 | --- | --- | --- |
-| `#/` | 项目库 | 项目卡片（卫星底图缩略 + 范围框）、状态与进度、搜索/筛选/排序、新建项目弹窗、服务状态 |
+| `#/` | 项目控制台（GIS 地图首页） | 全屏卫星地图 + 项目标记（点选/双击进入三维）、**地点/项目搜索**（Photon + 本地匹配）、**路网图层**（Esri World Transportation）、左侧项目清单（搜索）、顶部统计与服务状态、底部选中项目卡（面积/尺寸/层级/坐标）、比例尺与图层开关、新建项目弹窗 |
 | `#/projects/:id/setup` | 范围与坐标系 | 拖拽四至控制点、8 向手柄、滚轮缩放、范围预设、坐标系与分带、高程/影像层级、网格参数、瓦片估算、提交下载 |
 | `#/projects/:id/scene` | 三维场景 | 地形实体（含切割侧壁）、等高线、高程夸张、日期/时刻太阳、云量、薄雾、云层精度、自动环绕、截图存封面、坐标/高程/比例尺/FPS 状态栏 |
 
 ### 交互要点
 
+- 首页：拖拽平移、滚轮缩放（以光标为锚点）、双击放大；点标记或清单项选中并跳转到该场址，双击/「三维 →」进入场景。
+- 首页搜索：输入地点或项目名，本地项目即时匹配 + Photon（OSM）地名检索（320 ms 防抖），键盘 ↑/↓/Enter/Esc；
+  选中地点后地图定位到 Z12 并落一个脉冲标记（点击标记清除），选中项目则直接选中并飞达。
+- 路网图层：右上「路网」开关，叠加 Esri World Transportation 透明瓦片（Z6 以上生效，透明度 0.55）。
 - 设置页拖拽框内移动范围、拖拽 8 个控制点改四至、滚轮以光标为中心缩放，框外拖拽平移视野。
 - 「20 × 15 km」等预设以**当前中心**重设范围；四至输入精确到 5 位小数。
 - 场景内鼠标悬停读取经纬度与高程（对地形网格做 raycast）；比例尺随相机距离实时换算；指北针随相机朝向旋转。
-- 「保存截图」把当前画布写成 JPEG dataURL 存入项目封面（卡片上替换卫星底图）。
+- 「保存截图」把当前画布写成 JPEG dataURL 存入项目封面。
 
 ---
 
@@ -90,10 +98,15 @@ src/
 ├─ scene/
 │  ├─ TerrainScene.ts     场景装配：渲染器、相机、地形、侧壁、边界、场址标记、拾取、统计
 │  └─ terrainMaterial.ts  地形着色器（色带 / 等高线 / 直射光 / 自阴影 / 屏幕 UV 大气雾 / 影像贴图）
-├─ components/            MapCanvas（切片地图 + 范围编辑）、ContourMark、ToastHost
-├─ views/                 ProjectLibrary / ProjectSetup / SceneView
-├─ stores/projects.ts     项目状态、localStorage 持久化、服务轮询 / 本地任务推进
-└─ styles/main.css        设计系统（夜间测绘仪器风格）
+├─ components/
+│  ├─ DashboardMap.vue      首页全屏地图：HTML 瓦片 + DOM 标记 + SVG 范围框 + 路网叠加
+│  ├─ PlaceSearch.vue       地点/项目搜索（Photon 地名 + 本地项目，防抖 + 键盘操作）
+│  ├─ NewProjectDialog.vue  新建项目弹窗（范围预览 + 坐标系 + 下载参数）
+│  ├─ MapCanvas.vue         设置页范围编辑器（Canvas 切片地图）
+│  └─ ContourMark.vue / ToastHost.vue
+├─ views/                   DashboardHome / ProjectSetup / SceneView
+├─ stores/projects.ts       项目状态、localStorage 持久化、服务轮询 / 本地任务推进
+└─ styles/main.css          设计系统（夜间测绘仪器风格）
 ```
 
 ---
@@ -217,14 +230,18 @@ src/
 `qa/` 下是 Playwright（复用本机 Edge，`playwright-core`）脚本：
 
 ```bash
-node qa/shoot.mjs           # 三页截图：项目库 / 设置 / 场景
-node qa/flow.mjs            # 端到端：新建项目 → 改范围 → 下载 → 场景 → 回项目库
-node qa/decoder-test.mjs    # quantized-mesh 解码器往返校验（顶点/索引/高程/范围）
-node qa/quantized-mesh.mjs  # 模拟服务端 2×2 瓦片，验证解码 → 合并 → 渲染 → 数据源标签
-node qa/imagery.mjs         # 卫星影像镶嵌与关闭对比
-node qa/shadows.mjs         # 地形自阴影：17:36 / 18:24 / 关闭对比
-node qa/tune.mjs            # 场景光照/云量参数对比
-node qa/responsive.mjs      # 1440 / 1280 布局检查
+node qa/dashboard.mjs        # 首页：标记 / 清单 / 弹窗 / 进入三维并返回
+node qa/search-roads.mjs     # 首页：地点搜索、搜索结果标记、路网图层、琥珀色系截图
+node qa/shoot.mjs            # 设置 / 场景截图（首页截图见 dashboard.mjs）
+node qa/flow.mjs             # 端到端：新建项目 → 改范围 → 下载 → 场景 → 回首页
+node qa/decoder-test.mjs     # quantized-mesh 解码器往返校验（顶点/索引/高程/范围）
+node qa/quantized-mesh.mjs   # 模拟服务端 2×2 瓦片，验证解码 → 合并 → 渲染 → 数据源标签
+node qa/manual-svc.mjs       # 前端 + mock 服务联调冒烟（作业等待 → 服务 DEM → 场景）
+node qa/mock-service.mjs     # 端口 8080 的 geoforge-service mock（真实格式瓦片）
+node qa/imagery.mjs          # 卫星影像镶嵌与关闭对比
+node qa/shadows.mjs          # 地形自阴影：17:36 / 18:24 / 关闭对比
+node qa/tune.mjs             # 场景光照/云量参数对比
+node qa/responsive.mjs       # 1440 / 1280 布局检查
 ```
 
 已通过：`vue-tsc` 0 error、`vite build` 成功、端到端流程无页面错误；

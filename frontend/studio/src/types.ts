@@ -65,6 +65,17 @@ export interface SlippyTile {
   z: number
 }
 
+/** 项目库/首页之外的临时搜索结果（地点或项目） */
+export interface PlaceResult {
+  id: string
+  kind: 'project' | 'place'
+  label: string
+  sub: string
+  lon: number
+  lat: number
+  projectId?: string
+}
+
 /** 三维地形网格（局部 ENU 米制坐标，Y 轴向上） */
 export interface TerrainMeshData {
   positions: Float32Array

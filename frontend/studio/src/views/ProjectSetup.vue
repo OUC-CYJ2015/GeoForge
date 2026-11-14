@@ -192,7 +192,7 @@ const presets = [
   <div v-if="project" class="setup">
     <header class="setup__bar">
       <button class="back" @click="router.push({ name: 'library' })">
-        <span>←</span> 项目库
+        <span>←</span> 项目控制台
       </button>
       <div class="setup__ident">
         <span class="eyebrow mono">{{ project.code }}</span>
@@ -505,7 +505,7 @@ const presets = [
   gap: 22px;
   padding: 16px 30px;
   border-bottom: 1px solid var(--line);
-  background: linear-gradient(180deg, rgba(12, 16, 13, 0.95), rgba(9, 12, 10, 0.9));
+  background: linear-gradient(180deg, rgba(10, 15, 20, 0.95), rgba(8, 12, 16, 0.9));
 }
 .back {
   display: inline-flex;
@@ -544,7 +544,7 @@ const presets = [
   gap: 14px;
   padding: 9px 30px;
   border-bottom: 1px solid var(--line);
-  background: rgba(240, 106, 60, 0.05);
+  background: rgba(242, 163, 60, 0.05);
   font-size: 11px;
 }
 .setup__job-label {
@@ -581,12 +581,12 @@ const presets = [
   border-right: 1px solid var(--line);
   overflow-y: auto;
   padding: 20px 20px 28px;
-  background: rgba(10, 14, 11, 0.55);
+  background: rgba(10, 15, 20, 0.55);
 }
 .side-block {
   padding-bottom: 20px;
   margin-bottom: 20px;
-  border-bottom: 1px dashed rgba(166, 184, 168, 0.12);
+  border-bottom: 1px dashed rgba(148, 178, 208, 0.12);
 }
 .side-block:last-child {
   border-bottom: none;
@@ -644,7 +644,7 @@ const presets = [
 }
 .preset:hover {
   color: var(--accent);
-  border-color: rgba(240, 106, 60, 0.5);
+  border-color: rgba(242, 163, 60, 0.5);
 }
 .toggle-row {
   display: flex;
@@ -658,8 +658,8 @@ const presets = [
 .warn-note {
   font-size: 11px;
   line-height: 1.6;
-  color: #d9b26a;
-  border-left: 2px solid rgba(217, 178, 106, 0.5);
+  color: #f2a33c;
+  border-left: 2px solid rgba(242, 163, 60, 0.5);
   padding-left: 9px;
   margin: 10px 0 0;
 }
@@ -674,7 +674,7 @@ const presets = [
   font-size: 9.5px;
   letter-spacing: 0.12em;
   color: var(--muted);
-  border-top: 1px dashed rgba(166, 184, 168, 0.12);
+  border-top: 1px dashed rgba(148, 178, 208, 0.12);
 }
 .advanced-toggle:hover {
   color: var(--text);
@@ -696,7 +696,7 @@ const presets = [
 .hud--tl {
   top: 18px;
   left: 20px;
-  background: rgba(8, 12, 10, 0.72);
+  background: rgba(8, 12, 16, 0.72);
   backdrop-filter: blur(8px);
   border: 1px solid var(--line);
   padding: 12px 16px;
@@ -729,14 +729,14 @@ const presets = [
   font-size: 9px;
   letter-spacing: 0.1em;
   color: var(--muted-2);
-  background: rgba(8, 12, 10, 0.6);
+  background: rgba(8, 12, 16, 0.6);
   padding: 4px 8px;
   border: 1px solid var(--line-soft);
 }
 .hud--bl {
   left: 20px;
   bottom: 18px;
-  background: rgba(8, 12, 10, 0.72);
+  background: rgba(8, 12, 16, 0.72);
   backdrop-filter: blur(8px);
   border: 1px solid var(--line);
   padding: 10px 14px;
@@ -764,7 +764,7 @@ const presets = [
   right: 20px;
   bottom: 18px;
   text-align: right;
-  background: rgba(8, 12, 10, 0.72);
+  background: rgba(8, 12, 16, 0.72);
   backdrop-filter: blur(8px);
   border: 1px solid var(--line);
   padding: 10px 14px;
@@ -782,7 +782,7 @@ const presets = [
   justify-content: space-between;
   padding: 12px 30px;
   border-top: 1px solid var(--line);
-  background: rgba(9, 12, 10, 0.92);
+  background: rgba(8, 12, 16, 0.92);
 }
 .setup__foot-left {
   display: flex;
