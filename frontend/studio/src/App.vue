@@ -1,0 +1,88 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useProjectsStore } from '@/stores/projects'
+import ToastHost from '@/components/ToastHost.vue'
+
+const route = useRoute()
+const router = useRouter()
+const store = useProjectsStore()
+store.init()
+
+const sceneTarget = computed(() => {
+  const first = store.sorted[0]
+  return first ? { name: 'scene', params: { id: first.id } } : { name: 'library' }
+})
+
+function newProject() {
+  router.push({ name: 'library', query: { new: '1' } })
+}
+</script>
+
+<template>
+  <div class="shell">
+    <aside class="rail">
+      <router-link to="/" class="rail__brand" title="GeoForge Studio · 三维地形引擎">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M2 18c3.2-4.6 5.1-7 8-7s4.6 2.6 7 2.6c1.6 0 3.2-1 5-3" stroke="currentColor" stroke-width="1.2" opacity=".8" />
+          <path d="M2 13.4c3.2-3.6 5-5.6 7.6-5.6 2.8 0 4.4 3 6.9 3 1.7 0 3.5-.9 5.5-2.8" stroke="currentColor" stroke-width="1.2" opacity=".45" />
+          <path d="M2 21.4c3.4-2.4 5.2-3.8 8.2-3.8 2.7 0 4.5 1.4 6.8 1.4 1.7 0 3.3-.5 5-1.6" stroke="currentColor" stroke-width="1.2" opacity=".25" />
+          <circle cx="18.4" cy="7.4" r="2.1" fill="currentColor" />
+        </svg>
+      </router-link>
+
+      <nav class="rail__nav">
+        <router-link
+          to="/"
+          class="rail__item"
+          :class="{ 'is-active': route.name === 'library' }"
+          title="项目库"
+        >
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+            <rect x="2.5" y="2.5" width="6" height="6" stroke="currentColor" stroke-width="1.2" />
+            <rect x="11.5" y="2.5" width="6" height="6" stroke="currentColor" stroke-width="1.2" />
+            <rect x="2.5" y="11.5" width="6" height="6" stroke="currentColor" stroke-width="1.2" />
+            <rect x="11.5" y="11.5" width="6" height="6" stroke="currentColor" stroke-width="1.2" opacity=".5" />
+          </svg>
+        </router-link>
+
+        <router-link
+          :to="sceneTarget"
+          class="rail__item"
+          :class="{ 'is-active': route.name === 'scene' }"
+          title="三维场景"
+        >
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+            <path d="M2 15.5 7.2 6l3.4 5.6L13 8l5 7.5H2Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+            <circle cx="15" cy="4.6" r="1.5" stroke="currentColor" stroke-width="1.2" />
+          </svg>
+        </router-link>
+
+        <button class="rail__item" title="新建项目" @click="newProject">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+            <path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="1.3" />
+          </svg>
+        </button>
+      </nav>
+
+      <div
+        class="rail__status"
+        :class="{ 'is-online': store.serviceOnline }"
+        :title="store.serviceOnline ? 'geoforge-service 在线' : '未连接服务，使用本地演示高程'"
+      >
+        <span class="dot"></span>
+        {{ store.serviceOnline ? 'SERVICE' : 'DEMO' }}
+      </div>
+    </aside>
+
+    <main class="page">
+      <router-view v-slot="{ Component }">
+        <transition name="fade" mode="out-in">
+          <component :is="Component" />
+        </transition>
+      </router-view>
+    </main>
+
+    <ToastHost />
+  </div>
+</template>

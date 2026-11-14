@@ -1,0 +1,35 @@
+{
+  "name": "geoforge-studio",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "GeoForge Studio — 三维地形引擎前端（GIS 项目库 + 范围/坐标系设置 + Three.js 三维场景）",
+  "scripts": {
+    "dev": "vite --port 5183 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5184 --strictPort",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^5.2.5",
+    "@fontsource-variable/newsreader": "^5.2.5",
+    "@fontsource/ibm-plex-mono": "^5.2.5",
+    "@takram/three-atmosphere": "0.19.1",
+    "@takram/three-clouds": "0.7.6",
+    "@takram/three-geospatial": "0.9.1",
+    "pinia": "^3.0.1",
+    "postprocessing": "6.39.5",
+    "three": "0.177.0",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "@types/three": "0.177.0",
+    "@vitejs/plugin-vue": "^5.2.3",
+    "playwright-core": "^1.65.0",
+    "typescript": "~5.8.3",
+    "vite": "^6.2.6",
+    "vue-tsc": "^2.2.10"
+  }
+}

@@ -1,0 +1,5 @@
+allowBuilds:
+  esbuild: true
+# pnpm 12 将构建脚本白名单迁到工作区配置（package.json 的 pnpm 字段不再读取）
+onlyBuiltDependencies:
+  - esbuild

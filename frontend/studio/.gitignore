@@ -1,0 +1,15 @@
+node_modules
+dist
+dist-ssr
+.vite
+*.local
+.env.local
+.env.*.local
+qa/debug-*.png
+qa/tune*.png
+qa/t-*.png
+qa/v*-c*.png
+.DS_Store
+*.log
+.tmpdir
+*.tmpdir
