@@ -2,13 +2,20 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
+import { useAuthStore } from '@/stores/auth'
 import { APP_CONFIG } from '@/config/app'
 import ToastHost from '@/components/ToastHost.vue'
 
 const route = useRoute()
 const router = useRouter()
 const store = useProjectsStore()
+const auth = useAuthStore()
 store.init()
+
+function logout() {
+  auth.logout()
+  router.replace({ name: 'login' })
+}
 
 const sceneTarget = computed(() => {
   const first = store.sorted[0]
@@ -16,6 +23,10 @@ const sceneTarget = computed(() => {
 })
 
 const isDashboard = computed(() => route.name === 'library')
+const isLogin = computed(() => route.name === 'login')
+const isInProject = computed(() => route.path.startsWith('/projects/'))
+// rail 仅在独立页面显示：登录页、Dashboard、项目内 都不显示 rail
+const showRail = computed(() => !isLogin.value && !isDashboard.value && !isInProject.value)
 
 function newProject() {
   router.push({ name: 'library', query: { new: '1' } })
@@ -24,7 +35,7 @@ function newProject() {
 
 <template>
   <div class="shell">
-    <aside v-if="!isDashboard" class="rail">
+    <aside v-if="showRail" class="rail">
       <router-link to="/" class="rail__brand" :title="APP_CONFIG.name">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <path d="M2 18c3.2-4.6 5.1-7 8-7s4.6 2.6 7 2.6c1.6 0 3.2-1 5-3" stroke="currentColor" stroke-width="1.2" opacity=".8" />
@@ -68,13 +79,19 @@ function newProject() {
         </button>
       </nav>
 
-      <div
-        class="rail__status"
-        :class="{ 'is-online': store.serviceOnline }"
-        :title="store.serviceOnline ? 'geoforge-service 在线' : '未连接服务，使用本地演示高程'"
-      >
-        <span class="dot"></span>
-        {{ store.serviceOnline ? 'SERVICE' : 'DEMO' }}
+      <div class="rail__bottom">
+        <button class="rail__user" title="当前用户 · 点击退出登录" @click="logout">
+          <span class="rail__user-avatar">{{ auth.currentUser.avatar }}</span>
+        </button>
+
+        <div
+          class="rail__status"
+          :class="{ 'is-online': store.serviceOnline }"
+          :title="store.serviceOnline ? 'geoforge-service 在线' : '未连接服务，使用本地演示高程'"
+        >
+          <span class="dot"></span>
+          {{ store.serviceOnline ? 'SERVICE' : 'DEMO' }}
+        </div>
       </div>
     </aside>
 

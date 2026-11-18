@@ -2,7 +2,6 @@
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
-import ProjectShell from '@/components/ProjectShell.vue'
 import type { Drawing } from '@/types'
 import { toast } from '@/lib/toast'
 
@@ -16,6 +15,8 @@ const drawings = computed(() => store.drawingsOf(id.value))
 const uploading = ref(false)
 const filter = ref<'all' | 'pdf' | 'dwg'>('all')
 const preview = ref<Drawing | null>(null)
+const previewSrc = ref<string>('')
+const previewLoading = ref(false)
 
 const filtered = computed(() =>
   filter.value === 'all' ? drawings.value : drawings.value.filter((d) => d.format === filter.value),
@@ -60,14 +61,49 @@ function remove(d: Drawing) {
   toast('已删除图纸', 'ok')
 }
 
-function openPreview(d: Drawing) {
+async function openPreview(d: Drawing) {
   preview.value = d
+  previewLoading.value = true
+  // 优先：真实上传的 PDF（IndexedDB → blob URL → 原生 iframe）
+  if (d.format === 'pdf') {
+    let src: string | null = d.url ?? null
+    if (!src) {
+      // 刷新页面后 blob URL 失效，从 IndexedDB 重建
+      src = await store.rebuildBlobUrl(d.id)
+    }
+    if (src) {
+      previewSrc.value = src
+    } else if (d.previewUrl) {
+      // seed demo：canvas data URL
+      previewSrc.value = d.previewUrl
+    } else {
+      previewSrc.value = ''
+    }
+  } else {
+    // DWG：显示图层元数据占位
+    previewSrc.value = ''
+  }
+  previewLoading.value = false
+}
+
+function closePreview() {
+  preview.value = null
+  previewSrc.value = ''
+}
+
+function downloadPreview() {
+  if (!previewSrc.value || !preview.value) return
+  const a = document.createElement('a')
+  a.href = previewSrc.value
+  a.download = preview.value.originalName || preview.value.name
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
 }
 </script>
 
 <template>
-  <ProjectShell>
-    <div class="drawings">
+  <div class="drawings">
       <section class="drawings__main scroll-thin">
         <div class="toolbar">
           <div class="toolbar__left">
@@ -176,28 +212,58 @@ function openPreview(d: Drawing) {
 
       <aside v-if="preview" class="preview scroll-thin">
         <header class="preview__head">
-          <h3>{{ preview.name }}</h3>
-          <button class="btn btn--sm" @click="preview = null">关闭</button>
+          <div class="preview__title">
+            <span class="preview__format mono">{{ preview.format.toUpperCase() }}</span>
+            <h3>{{ preview.name }}</h3>
+          </div>
+          <div class="preview__actions">
+            <button
+              v-if="preview.format === 'pdf' && previewSrc"
+              class="btn btn--sm btn--ghost"
+              @click="downloadPreview"
+            >下载</button>
+            <button class="btn btn--sm" @click="closePreview">关闭</button>
+          </div>
         </header>
+
         <div class="preview__frame">
+          <!-- PDF：真实 blob URL → 浏览器原生渲染（带工具栏/缩放/翻页） -->
           <iframe
-            v-if="preview.url"
-            :src="preview.format === 'pdf' ? preview.url : 'about:blank'"
+            v-if="preview.format === 'pdf' && previewSrc && !previewSrc.startsWith('data:image')"
+            :src="previewSrc"
             :title="preview.name"
           />
-          <div v-else class="preview__empty mono">无本地预览</div>
-          <div
-            v-if="preview.format === 'dwg' && !preview.previewUrl"
-            class="preview__dwg-note"
-          >
-            <p class="display">DWG 在线预览</p>
-            <p>DWG 文件已解析图层，但当前浏览器环境尚未内置在线渲染器。可导出为 PDF 后预览，或由后端服务转换。</p>
-            <p class="mono">图层：{{ preview.layers?.join('、') ?? '—' }}</p>
+          <!-- seed demo / canvas data URL：直接 img -->
+          <img
+            v-else-if="preview.format === 'pdf' && previewSrc.startsWith('data:image')"
+            :src="previewSrc"
+            :alt="preview.name"
+            class="preview__img"
+          />
+          <!-- 加载中 -->
+          <div v-else-if="previewLoading" class="preview__empty mono">加载中…</div>
+          <!-- DWG 占位 -->
+          <div v-else-if="preview.format === 'dwg'" class="preview__dwg-note">
+            <p class="display">DWG 在线预览 · 待接入后端解析</p>
+            <p class="preview__dwg-desc">
+              DWG 文件已解析图层元数据，但浏览器端暂无 CAD 在线渲染器。下一步接入 LibreDWG SDK 将矢量图层
+              渲染为 Canvas 叠加显示（道路中心线 / 车道线 / 路基边界）。
+            </p>
+            <div class="preview__dwg-layers mono">
+              <span v-for="(l, i) in (preview.layers ?? [])" :key="i">{{ l }}</span>
+              <span v-if="!preview.layers?.length">— 图层数据待解析 —</span>
+            </div>
+            <button
+              v-if="preview.url"
+              class="btn btn--ghost"
+              @click="downloadPreview"
+            >下载原始文件</button>
           </div>
+          <!-- 都没有 -->
+          <div v-else class="preview__empty mono">暂无预览</div>
         </div>
       </aside>
     </div>
-  </ProjectShell>
 </template>
 
 <style scoped>
@@ -404,16 +470,40 @@ function openPreview(d: Drawing) {
   justify-content: space-between;
   padding: 14px 18px;
   border-bottom: 1px solid var(--line);
+  gap: 12px;
 }
-.preview__head h3 {
+.preview__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.preview__format {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  color: var(--muted);
+}
+.preview__title h3 {
   margin: 0;
   font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.preview__actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .preview__frame {
   flex: 1;
   min-height: 0;
   position: relative;
-  overflow: hidden;
+  overflow: auto;
+  background: #fff;
 }
 .preview__frame iframe {
   position: absolute;
@@ -423,28 +513,58 @@ function openPreview(d: Drawing) {
   border: none;
   background: #fff;
 }
+.preview__img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
 .preview__empty {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
   color: var(--muted-2);
+  background: rgba(8, 12, 16, 0.6);
 }
 .preview__dwg-note {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
   padding: 30px;
   text-align: center;
-  gap: 8px;
   color: var(--text-dim);
+  overflow: auto;
 }
 .preview__dwg-note .display {
-  font-size: 22px;
+  font-size: 18px;
+  color: var(--text);
 }
-.preview__dwg-note .mono {
-  font-size: 10px;
+.preview__dwg-desc {
+  max-width: 340px;
+  font-size: 12px;
+  line-height: 1.7;
   color: var(--muted);
+}
+.preview__dwg-layers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+  font-size: 10px;
+  color: var(--accent);
+  padding: 10px 16px;
+  border-top: 1px dashed var(--line);
+  border-bottom: 1px dashed var(--line);
+  margin: 6px 0;
+}
+.preview__dwg-layers span {
+  padding: 3px 8px;
+  border: 1px solid rgba(242, 163, 60, 0.3);
+  border-radius: 2px;
+  background: rgba(242, 163, 60, 0.06);
 }
 </style>

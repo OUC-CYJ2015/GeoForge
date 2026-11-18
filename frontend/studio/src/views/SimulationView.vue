@@ -2,7 +2,6 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
-import ProjectShell from '@/components/ProjectShell.vue'
 import type { ScenarioDifficulty, ScenarioTraffic, ScenarioWeather, SimRun, SimScenario } from '@/types'
 import { toast } from '@/lib/toast'
 
@@ -153,8 +152,7 @@ const diffColor: Record<ScenarioDifficulty, string> = {
 </script>
 
 <template>
-  <ProjectShell>
-    <div class="sim">
+  <div class="sim">
       <section class="sim__main scroll-thin">
         <header class="page-head">
           <div>
@@ -385,7 +383,6 @@ const diffColor: Record<ScenarioDifficulty, string> = {
         </div>
       </aside>
     </div>
-  </ProjectShell>
 </template>
 
 <style scoped>

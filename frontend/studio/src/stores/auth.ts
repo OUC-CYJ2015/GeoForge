@@ -9,6 +9,7 @@ import type {
 } from '@/types'
 
 const AUTH_KEY = 'geoforge.studio.auth.currentUser.v2'
+const TOKEN_KEY = 'geoforge.studio.auth.token.v1'
 
 /* ----------------------------------------------------------------------
  *  角色 → 权限矩阵（操作级 PermissionKey）
@@ -237,9 +238,16 @@ export const useAuthStore = defineStore('auth', {
   state: () => ({
     users: SEED_USERS as StudioUser[],
     currentUserId: loadLS(AUTH_KEY) ?? SEED_USERS[0].id,
+    /** Demo 模式下 token 就是 userId（接后端时换成 JWT） */
+    token: loadLS(TOKEN_KEY) as string | null,
   }),
 
   getters: {
+    /** 是否已登录（有 token 即视为已登录） */
+    isAuthenticated(state): boolean {
+      return !!state.token
+    },
+
     currentUser(state): StudioUser {
       return state.users.find((u) => u.id === state.currentUserId) ?? state.users[0]
     },
@@ -299,6 +307,51 @@ export const useAuthStore = defineStore('auth', {
   },
 
   actions: {
+    /**
+     *  Demo 登录：虚拟用户列表 + 硬编码管理员
+     *  —— admin / 123456 是严格校验的超级管理员账号（固定）
+     *  —— 其他虚拟用户（张工/孙总工/周处长…）密码可留空
+     *  接后端时：替换为 fetch('/api/auth/login', { username, password })
+     */
+    login(payload: { username: string; password?: string }): boolean {
+      const uname = payload.username.trim().toLowerCase()
+
+      // —— 超级管理员（硬编码）——
+      if (uname === 'admin') {
+        if (payload.password !== '123456') {
+          return false
+        }
+        // admin 登录后视为 SEED_USERS[0]（陈煜佳·超级管理员），保持体验一致
+        this.currentUserId = this.users[0].id
+        this.token = `demo-token-admin-${Date.now()}`
+        saveLS(AUTH_KEY, this.currentUserId)
+        saveLS(TOKEN_KEY, this.token)
+        return true
+      }
+
+      // —— 其他虚拟用户 ——
+      const match = this.users.find(
+        (u) => u.id.toLowerCase() === uname || u.name.toLowerCase() === uname,
+      )
+      if (!match) {
+        return false
+      }
+      this.currentUserId = match.id
+      this.token = `demo-token-${match.id}-${Date.now()}`
+      saveLS(AUTH_KEY, match.id)
+      saveLS(TOKEN_KEY, this.token)
+      return true
+    },
+
+    logout() {
+      this.token = null
+      try {
+        localStorage.removeItem(TOKEN_KEY)
+      } catch {
+        /* ignore */
+      }
+    },
+
     switchUser(userId: string) {
       const found = this.users.find((u) => u.id === userId)
       if (found) {

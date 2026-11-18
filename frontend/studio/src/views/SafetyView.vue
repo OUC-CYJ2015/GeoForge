@@ -2,7 +2,6 @@
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
-import ProjectShell from '@/components/ProjectShell.vue'
 import type { SafetyLevel, SafetyReport } from '@/types'
 import { toast } from '@/lib/toast'
 
@@ -74,8 +73,7 @@ const severityLabel = { low: '低', medium: '中', high: '高', critical: '严�
 </script>
 
 <template>
-  <ProjectShell>
-    <div class="safety">
+  <div class="safety">
       <section class="safety__main scroll-thin">
         <header class="page-head">
           <div>
@@ -213,7 +211,6 @@ const severityLabel = { low: '低', medium: '中', high: '高', critical: '严�
         </div>
       </aside>
     </div>
-  </ProjectShell>
 </template>
 
 <style scoped>

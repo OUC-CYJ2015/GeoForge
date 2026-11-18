@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
+import { useAuthStore, ROLE_META } from '@/stores/auth'
 import { APP_CONFIG } from '@/config/app'
 import type { PlaceResult, Project, ProjectStatus } from '@/types'
 import DashboardMap from '@/components/DashboardMap.vue'
@@ -13,6 +14,7 @@ import { toast } from '@/lib/toast'
 
 const router = useRouter()
 const store = useProjectsStore()
+const auth = useAuthStore()
 store.init()
 
 const mapRef = ref<InstanceType<typeof DashboardMap> | null>(null)
@@ -128,6 +130,12 @@ function statusOf(p: Project) {
 function widthText(p: Project) {
   return `${extentWidthKm(p.extent).toFixed(1)} × ${extentHeightKm(p.extent).toFixed(1)} km`
 }
+
+function logout() {
+  auth.logout()
+  router.replace({ name: 'login' })
+  toast('已退出登录', 'ok')
+}
 </script>
 
 <template>
@@ -136,7 +144,6 @@ function widthText(p: Project) {
       <button class="brand" type="button" title="全部项目" @click="fitAll">
         <span class="brand__mark">{{ APP_CONFIG.brandMark }}</span>
         <span class="brand__text">
-          <span class="brand__eyebrow mono">{{ APP_CONFIG.subtitle }}</span>
           <span class="brand__title">{{ APP_CONFIG.name }}</span>
         </span>
       </button>
@@ -168,6 +175,21 @@ function widthText(p: Project) {
         <span class="service" :class="{ 'is-online': store.serviceOnline }">
           <i />{{ store.serviceOnline ? 'SERVICE' : 'DEMO' }}
         </span>
+
+        <div class="user-entry">
+          <span class="user-entry__avatar">{{ auth.currentUser.avatar }}</span>
+          <div class="user-entry__text">
+            <span class="user-entry__name">{{ auth.currentUser.name }}</span>
+            <span
+              class="user-entry__role"
+              :style="{ color: ROLE_META[auth.currentUser.primaryRole].tone }"
+            >
+              {{ ROLE_META[auth.currentUser.primaryRole].label }}
+            </span>
+          </div>
+          <button class="btn btn--sm btn--ghost user-entry__logout" @click="logout">退出</button>
+        </div>
+
         <button class="btn btn--ghost btn--sm" type="button" @click="drawerOpen = !drawerOpen">
           {{ drawerOpen ? '收起清单' : '项目清单' }}
         </button>
@@ -224,7 +246,15 @@ function widthText(p: Project) {
               </span>
               <span class="pcard__foot">
                 <span class="mono">{{ fmtRelative(p.updatedAt) }}</span>
-                <span class="pcard__open" @click.stop="openProject(p.id)">三维 →</span>
+                <span class="pcard__open" @click.stop="openProject(p.id)">进入项目 →</span>
+                <button
+                  type="button"
+                  class="pcard__del"
+                  title="删除项目"
+                  @click.stop="removeProject(p, $event)"
+                >
+                  ×
+                </button>
               </span>
             </span>
           </button>
@@ -303,7 +333,7 @@ function widthText(p: Project) {
           </div>
 
           <div class="site-card__actions">
-            <button class="btn btn--primary" type="button" @click="openProject(selected.id)">进入三维设计 →</button>
+            <button class="btn btn--primary" type="button" @click="openProject(selected.id)">进入项目 →</button>
             <button class="btn btn--ghost btn--sm" type="button" @click="setupProject(selected.id)">范围设置</button>
             <button class="btn btn--ghost btn--sm btn--danger" type="button" @click="removeProject(selected)">删除</button>
           </div>
@@ -375,17 +405,13 @@ function widthText(p: Project) {
   flex-direction: column;
   gap: 1px;
 }
-.brand__eyebrow {
-  font-size: 8.5px;
-  letter-spacing: 0.18em;
-  color: var(--dash-mute);
-}
 .brand__title {
   font-family: var(--font-ui);
-  font-size: 17px;
+  font-size: 22px;
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--dash-text);
+  line-height: 1.1;
 }
 
 .stats {
@@ -455,6 +481,49 @@ function widthText(p: Project) {
 .service.is-online i {
   background: #4ade80;
   box-shadow: 0 0 8px rgba(74, 222, 128, 0.6);
+}
+
+/* 用户条目（右上角） */
+.user-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px 5px 5px;
+  border: 1px solid var(--dash-line);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.02);
+  transition: border-color 0.16s;
+}
+.user-entry:hover {
+  border-color: rgba(242, 163, 60, 0.35);
+}
+.user-entry__avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.06);
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+}
+.user-entry__text {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  line-height: 1.2;
+}
+.user-entry__name {
+  font-size: 12px;
+  color: var(--dash-text);
+}
+.user-entry__role {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+.user-entry__logout {
+  font-size: 10px;
+  padding: 4px 10px;
 }
 
 /* 主体 */
@@ -666,6 +735,24 @@ function widthText(p: Project) {
 }
 .pcard__open:hover {
   text-decoration: underline;
+}
+.pcard__del {
+  width: 18px;
+  height: 18px;
+  border: none;
+  background: none;
+  color: var(--dash-mute);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  border-radius: 2px;
+  padding: 0;
+  transition: color 0.16s, background 0.16s;
+  margin-left: auto;
+}
+.pcard__del:hover {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.12);
 }
 
 .status {

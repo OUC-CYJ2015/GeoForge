@@ -2,7 +2,6 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
-import ProjectShell from '@/components/ProjectShell.vue'
 import type { ModelKind, RoadModel } from '@/types'
 import { toast } from '@/lib/toast'
 
@@ -55,8 +54,7 @@ function kindLabel(k: ModelKind) {
 </script>
 
 <template>
-  <ProjectShell>
-    <div class="models scroll-thin">
+  <div class="models scroll-thin">
       <header class="page-head">
         <div>
           <h2 class="display">模型库</h2>
@@ -136,7 +134,6 @@ function kindLabel(k: ModelKind) {
         </div>
       </section>
     </div>
-  </ProjectShell>
 </template>
 
 <style scoped>

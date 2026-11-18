@@ -36,15 +36,15 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
 const domains: DomainKey[] = ['drawings', 'models', 'simulation', 'safety']
 const domainLabels: Record<DomainKey, string> = {
   drawings: '图纸管理',
-  models: '模型管理',
+  models: '三维模型',
   simulation: '驾驶仿真',
   safety: '安全评价',
 }
-const domainIcons: Record<DomainKey, string> = {
-  drawings: '📐',
-  models: '🧊',
-  simulation: '🚗',
-  safety: '🛡',
+const domainIconPaths: Record<DomainKey, string[]> = {
+  drawings: ['M3.5 3h10l5 5v13h-15z', 'M13.5 3v5h5', 'M7.5 13h9M7.5 17h9'],
+  models: ['M12 2 20 7v10l-8 5-8-5V7z', 'M20 7l-8 5-8-5', 'M12 12v10'],
+  simulation: ['M5 16h14l-1.5-5h-11z', 'M7.5 11h9l1.5 5h-12z', 'M7 18a1.5 1.5 0 1 0 0 .01', 'M17 18a1.5 1.5 0 1 0 0 .01'],
+  safety: ['M12 2 4 5v7c0 5 3.5 8 8 10 4.5-2 8-5 8-10V5z', 'M9.5 12l2 2 3.5-4'],
 }
 
 const isEngineer = computed(() => auth.roleOf(id.value).role === 'engineer')
@@ -56,13 +56,48 @@ function flipDomain(d: DomainKey, on: boolean) {
 // —— 当前角色元信息 ——
 const roleMeta = computed(() => auth.roleLabel(id.value))
 
-const tabs: Array<{ name: string; label: string; icon: string; perm?: string }> = [
-  { name: 'drawings', label: '图纸管理', icon: '📐', perm: 'drawings.view' },
-  { name: 'models', label: '模型管理', icon: '🧊', perm: 'models.view' },
-  { name: 'simulation', label: '驾驶仿真', icon: '🚗', perm: 'simulation.view' },
-  { name: 'safety', label: '安全评价', icon: '🛡', perm: 'safety.view' },
-  { name: 'setup', label: '项目设置', icon: '⚙' },
-  { name: 'scene', label: '三维场景', icon: '◉' },
+const tabs: Array<{
+  name: string
+  label: string
+  perm?: string
+  iconPaths: string[]
+}> = [
+  {
+    name: 'drawings',
+    label: '图纸管理',
+    perm: 'drawings.view',
+    iconPaths: ['M3.5 3h10l5 5v13h-15z', 'M13.5 3v5h5', 'M7.5 13h9M7.5 17h9'],
+  },
+  {
+    name: 'models',
+    label: '三维模型',
+    perm: 'models.view',
+    iconPaths: [
+      'M12 2 20 7v10l-8 5-8-5V7z',
+      'M20 7l-8 5-8-5',
+      'M12 12v10',
+    ],
+  },
+  {
+    name: 'simulation',
+    label: '驾驶仿真',
+    perm: 'simulation.view',
+    iconPaths: [
+      'M5 16h14l-1.5-5h-11z',
+      'M7.5 11h9l1.5 5h-12z',
+      'M7 18a1.5 1.5 0 1 0 0 .01',
+      'M17 18a1.5 1.5 0 1 0 0 .01',
+    ],
+  },
+  {
+    name: 'safety',
+    label: '安全评价',
+    perm: 'safety.view',
+    iconPaths: [
+      'M12 2 4 5v7c0 5 3.5 8 8 10 4.5-2 8-5 8-10V5z',
+      'M9.5 12l2 2 3.5-4',
+    ],
+  },
 ]
 
 const activeName = computed(() => String(route.name ?? ''))
@@ -168,7 +203,9 @@ function canView(name: string): boolean {
                   :checked="currentDomains?.[d] ?? true"
                   @change="flipDomain(d, ($event.target as HTMLInputElement).checked)"
                 />
-                <span class="domain-toggle__icon">{{ domainIcons[d] }}</span>
+                <svg class="domain-toggle__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path v-for="(p, i) in domainIconPaths[d]" :key="i" :d="p" />
+                </svg>
                 <span class="domain-toggle__label">{{ domainLabels[d] }}</span>
               </label>
             </div>
@@ -194,7 +231,9 @@ function canView(name: string): boolean {
         :class="{ 'is-active': activeName === t.name, 'is-blocked': !canView(t.name) }"
         :title="canView(t.name) ? '' : `无权限：${ROLE_META[auth.roleOf(project.id).role].label} 不可访问此模块`"
       >
-        <span class="shell-tab__icon">{{ t.icon }}</span>
+        <svg class="shell-tab__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path v-for="(p, i) in t.iconPaths" :key="i" :d="p" />
+        </svg>
         <span>{{ t.label }}</span>
       </router-link>
     </nav>
@@ -458,7 +497,14 @@ function canView(name: string): boolean {
   text-decoration: line-through;
 }
 .shell-tab__icon {
-  font-size: 13px;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.domain-toggle__icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
 }
 
 .shell-body {

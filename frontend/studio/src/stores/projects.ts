@@ -18,6 +18,7 @@ import {
   uid,
 } from '@/lib/geo'
 import { countTiles, createServiceProject, fetchServiceProject, probeService } from '@/lib/api'
+import { putFile, getFile, deleteFile, revokeBlobUrl } from '@/lib/fileStore'
 
 const STORE_KEY = 'geoforge.studio.projects.v3'
 const DRAWINGS_KEY = 'geoforge.studio.drawings.v2'
@@ -548,9 +549,13 @@ export const useProjectsStore = defineStore('projects', {
       this.persist()
 
       if (d.file) {
-        // 浏览器本地演示：直接生成 blob URL；解析用假进度
-        const url = URL.createObjectURL(d.file)
-        item.url = url
+        // 1. 文件实体存 IndexedDB（持久化）
+        putFile(item.id, d.file, d.file.name).catch((err) => {
+          console.warn('[fileStore] put failed', err)
+        })
+        // 2. 会话内立即可预览
+        item.url = URL.createObjectURL(d.file)
+        // 3. 假进度（解析）
         window.setTimeout(() => {
           item.status = 'parsing'
           this.persist()
@@ -566,8 +571,30 @@ export const useProjectsStore = defineStore('projects', {
     },
 
     removeDrawing(id: string) {
-      this.drawings = this.drawings.filter((d) => d.id !== id)
+      // 1. 释放 blob URL（避免内存泄漏）
+      const d = this.drawings.find((x) => x.id === id)
+      if (d?.url) revokeBlobUrl(d.url)
+      // 2. 删 IndexedDB 里的文件实体
+      deleteFile(id).catch(() => {})
+      // 3. 从 store 移除
+      this.drawings = this.drawings.filter((x) => x.id !== id)
       this.persist()
+    },
+
+    /**
+     *  为 drawing 重建 blob URL（刷新页面后 URL.createObjectURL 失效，
+     *  从 IndexedDB 取回 Blob 重新生成）
+     */
+    async rebuildBlobUrl(drawingId: string): Promise<string | null> {
+      const d = this.drawings.find((x) => x.id === drawingId)
+      if (!d) return null
+      // 已有有效 url（会话内）直接返回
+      if (d.url) return d.url
+      const entry = await getFile(drawingId)
+      if (!entry) return null
+      d.url = URL.createObjectURL(entry.blob)
+      this.persist()
+      return d.url
     },
 
     updateDrawing(id: string, patch: Partial<Drawing>) {
@@ -759,27 +786,170 @@ export const useProjectsStore = defineStore('projects', {
 /*  Demo 数据生成器                                                       */
 /* --------------------------------------------------------------------- */
 
+/**
+ *  给 seed 图纸生成"类似 PDF 首页"的 canvas data URL 预览图
+ *  —— 嘉兴路网缩略图 + 桩号标注 + 水印
+ *  —— 真实上传的 PDF 不经过这里，直接走 IndexedDB → blob URL → 原生 iframe
+ */
+function makePdfPreview(
+  projectName: string,
+  drawingName: string,
+  kind: 'plan' | 'profile' | 'cross',
+): string {
+  const W = 800
+  const H = 560
+  const canvas = document.createElement('canvas')
+  canvas.width = W
+  canvas.height = H
+  const ctx = canvas.getContext('2d')!
+
+  // 底色：米黄（仿工程纸）
+  ctx.fillStyle = '#f8f5ec'
+  ctx.fillRect(0, 0, W, H)
+  // 浅网格
+  ctx.strokeStyle = 'rgba(0,0,0,0.06)'
+  ctx.lineWidth = 1
+  for (let x = 40; x < W; x += 40) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke()
+  }
+  for (let y = 40; y < H; y += 40) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke()
+  }
+
+  // 外框 + 标题栏
+  ctx.strokeStyle = '#2a2a2a'
+  ctx.lineWidth = 2
+  ctx.strokeRect(16, 16, W - 32, H - 32)
+  ctx.fillStyle = '#2a2a2a'
+  ctx.fillRect(16, 16, W - 32, 40)
+  ctx.fillStyle = '#fff'
+  ctx.font = 'bold 16px monospace'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(projectName, 28, 36)
+  ctx.font = '11px monospace'
+  ctx.fillText('图纸预览 · DEMO · 仅供内部使用', W - 200, 36)
+
+  // 根据 kind 画不同图案
+  ctx.strokeStyle = '#c0392b'
+  ctx.fillStyle = '#2a2a2a'
+  ctx.lineWidth = 2.5
+  ctx.font = '11px monospace'
+
+  if (kind === 'plan') {
+    // 路线平面图：G92 横向 + S12/G15 纵向
+    ctx.beginPath()
+    ctx.moveTo(60, 260)
+    ctx.bezierCurveTo(200, 230, 380, 280, 560, 270)
+    ctx.bezierCurveTo(700, 262, 760, 230, W - 60, 240)
+    ctx.stroke()
+    ctx.strokeStyle = '#86efac'
+    ctx.beginPath()
+    ctx.moveTo(300, 70)
+    ctx.bezierCurveTo(330, 200, 360, 380, 380, H - 70)
+    ctx.stroke()
+    ctx.strokeStyle = '#7fb7c9'
+    ctx.beginPath()
+    ctx.moveTo(540, 70)
+    ctx.bezierCurveTo(570, 200, 600, 380, 620, H - 70)
+    ctx.stroke()
+    // 桩号点
+    ctx.fillStyle = '#c0392b'
+    for (const [x, k] of [[140, 'K128'], [280, 'K132'], [420, 'K136'], [560, 'K140'], [700, 'K144']] as const) {
+      ctx.beginPath(); ctx.arc(x, 255, 4, 0, 7); ctx.fill()
+      ctx.fillStyle = '#2a2a2a'
+      ctx.fillText(k, x - 14, 282)
+      ctx.fillStyle = '#c0392b'
+    }
+    ctx.fillStyle = '#2a2a2a'
+    ctx.fillText('G92 杭州湾环线高速 · 嘉兴枢纽互通群', 60, H - 90)
+  } else if (kind === 'profile') {
+    // 纵断面图：波浪形地面线
+    const baseY = 380
+    ctx.beginPath()
+    ctx.moveTo(60, baseY)
+    for (let x = 60; x <= W - 60; x += 20) {
+      const y = baseY - Math.sin((x / 60) * 0.7) * 16 - (x - 60) * 0.04
+      ctx.lineTo(x, y)
+    }
+    ctx.stroke()
+    // 竖曲线
+    ctx.strokeStyle = '#2563eb'
+    ctx.beginPath()
+    ctx.moveTo(120, baseY - 8)
+    ctx.quadraticCurveTo(220, baseY - 46, 340, baseY - 6)
+    ctx.stroke()
+    ctx.fillStyle = '#2a2a2a'
+    ctx.fillText('K128+000', 60, H - 90)
+    ctx.fillText('K146+000', W - 140, H - 90)
+    ctx.fillText('纵断面 · 设计高程 4m · 平坡 600m', 60, H - 72)
+  } else {
+    // 横断面：梯形
+    ctx.strokeStyle = '#2a2a2a'
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    ctx.moveTo(100, 420)
+    ctx.lineTo(200, 260)
+    ctx.lineTo(560, 260)
+    ctx.lineTo(660, 420)
+    ctx.lineTo(100, 420)
+    ctx.stroke()
+    // 行车道
+    ctx.strokeStyle = '#c0392b'
+    for (const x of [250, 300, 350, 400, 450, 500]) {
+      ctx.beginPath(); ctx.moveTo(x, 260); ctx.lineTo(x, 420); ctx.stroke()
+    }
+    ctx.fillStyle = '#2a2a2a'
+    ctx.fillText('横断面 · 路基宽 28m · 双向六车道', 100, H - 90)
+    ctx.fillText('路面 2×11.5m + 路肩 2×2.5m + 中央分隔带 2m', 100, H - 72)
+  }
+
+  // 右下角水印
+  ctx.fillStyle = 'rgba(42,42,42,0.5)'
+  ctx.font = 'bold 48px serif'
+  ctx.save()
+  ctx.translate(W - 180, H - 120)
+  ctx.rotate(-0.35)
+  ctx.fillText('DEMO', 0, 0)
+  ctx.restore()
+
+  // 右上角标注：图纸名
+  ctx.fillStyle = '#2a2a2a'
+  ctx.font = 'bold 14px monospace'
+  ctx.fillText(drawingName, 28, 80)
+
+  return canvas.toDataURL('image/png')
+}
+
 function seedDrawings(projects: Project[]): Drawing[] {
   const now = Date.now()
   const list: Drawing[] = []
+  const kinds: Array<'plan' | 'profile' | 'cross'> = ['plan', 'profile', 'cross']
   projects.forEach((p, i) => {
     const count = 1 + (i % 3)
     for (let k = 0; k < count; k++) {
-      list.push({
+      const format: 'pdf' | 'dwg' = k % 2 === 0 ? 'pdf' : 'dwg'
+      const name = ['路线平面图', '纵断面图', '横断面标准图', '路基施工图'][k % 4]
+      const kind = kinds[k % 3]
+      const d: Drawing = {
         id: uid('dw'),
         projectId: p.id,
-        name: ['路线平面图', '纵断面图', '横断面标准图', '路基施工图'][k % 4],
-        originalName: `road_${k}.${k % 2 === 0 ? 'pdf' : 'dwg'}`,
-        format: k % 2 === 0 ? 'pdf' : 'dwg',
+        name,
+        originalName: `road_${k}.${format}`,
+        format,
         sizeBytes: 1800000 + k * 640000,
-        pages: k % 2 === 0 ? 12 + k * 3 : undefined,
-        layers: k % 2 === 1 ? ['道路中心线', '车道线', '等高线', '标注'] : undefined,
+        pages: format === 'pdf' ? 12 + k * 3 : undefined,
+        layers: format === 'dwg' ? ['道路中心线', '车道线', '等高线', '标注'] : undefined,
         category: ['平面', '纵断', '横断', '路基'][k % 4],
-        roadName: p.name.slice(0, 6) + '线',
+        roadName: p.name.slice(0, 8),
         status: 'ready',
         uploadedAt: now - 1000 * 60 * 60 * (2 + i * 3 + k),
-        notes: k === 0 ? '最新版本 · 设计复核通过' : undefined,
-      })
+        notes: k === 0 ? '嘉兴项目 · 设计复核通过' : undefined,
+      }
+      // seed PDF 用 canvas 生成的 data URL 预览
+      if (format === 'pdf') {
+        d.previewUrl = makePdfPreview(p.name, name, kind)
+      }
+      list.push(d)
     }
   })
   return list

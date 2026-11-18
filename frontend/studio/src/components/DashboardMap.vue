@@ -388,6 +388,13 @@ defineExpose({ flyTo, fitProjects, zoomAt, getView: () => ({ ...view }) })
       <button type="button" title="放大" @click="zoomAt(1)">＋</button>
       <button type="button" title="缩小" @click="zoomAt(-1)">－</button>
       <button type="button" title="全部项目" @click="fitProjects()">◎</button>
+      <button
+        type="button"
+        title="范围框"
+        class="dmap__extent-toggle"
+        :class="{ 'is-on': showExtent }"
+        @click="showExtent = !showExtent"
+      >▢</button>
     </div>
   </div>
 </template>
@@ -521,17 +528,17 @@ defineExpose({ flyTo, fitProjects, zoomAt, getView: () => ({ ...view }) })
   border: 1px solid rgba(148, 178, 208, 0.18);
   border-left: 2px solid rgba(242, 163, 60, 0.65);
   backdrop-filter: blur(6px);
-  opacity: 0;
-  transform: translateX(-4px);
-  transition: opacity 0.16s, transform 0.16s, border-color 0.16s;
+  opacity: 1;
+  transform: translateX(0);
+  transition: border-color 0.16s, box-shadow 0.16s, transform 0.16s;
   pointer-events: none;
   max-width: 220px;
 }
 .marker:hover .marker__label,
 .marker.is-selected .marker__label,
 .marker.is-active .marker__label {
-  opacity: 1;
-  transform: translateX(0);
+  border-left-color: #f2a33c;
+  box-shadow: 0 0 0 1px rgba(242, 163, 60, 0.25);
 }
 .marker__name {
   font-size: 12px;
@@ -593,5 +600,9 @@ defineExpose({ flyTo, fitProjects, zoomAt, getView: () => ({ ...view }) })
 .dmap__zoom button:hover {
   color: #f2a33c;
   background: rgba(242, 163, 60, 0.08);
+}
+.dmap__extent-toggle.is-on {
+  color: #f2a33c !important;
+  background: rgba(242, 163, 60, 0.14) !important;
 }
 </style>

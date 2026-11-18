@@ -302,7 +302,7 @@ function capture() {
 }
 
 function openSetup() {
-  router.push({ name: 'setup', params: { id: id.value } })
+  router.push({ name: 'models', params: { id: id.value } })
 }
 
 const scaleBar = computed(() => {
@@ -347,44 +347,11 @@ const coordLabel = computed(() => {
     </div>
 
     <template v-if="project && !webglError">
-      <header class="top">
-        <button class="top__back" @click="router.push({ name: 'library' })">
-          <span>←</span> {{ APP_CONFIG.shortName }}
-        </button>
-        <div class="top__ident">
-          <span class="eyebrow mono">{{ project.code }} · 三维场景</span>
-          <h1 class="display top__title">{{ project.name }}</h1>
-        </div>
-        <div class="top__chips">
-          <span class="chip">{{ crs?.short }}</span>
-          <span class="chip">{{ fmtArea(project.areaSqKm) }}</span>
-          <span
-            class="chip"
-            :class="terrainState === 'ready' ? 'chip--ok' : terrainState === 'failed' ? 'chip--warn' : 'chip--muted'"
-          >
-            <span class="dot" />{{ dataSourceLabel }}
-          </span>
-          <span
-            class="chip"
-            :class="skyStatus === 'ready' ? 'chip--ok' : skyStatus === 'error' ? 'chip--warn' : 'chip--muted'"
-          >
-            <span class="dot" />{{
-              skyStatus === 'ready' ? '大气在线' : skyStatus === 'error' ? '大气降级' : '大气装载'
-            }}
-          </span>
-        </div>
-        <div class="top__nav">
-          <router-link class="top__nav-link" :to="{ name: 'drawings', params: { id: project.id } }">图纸</router-link>
-          <router-link class="top__nav-link" :to="{ name: 'models', params: { id: project.id } }">模型</router-link>
-          <router-link class="top__nav-link" :to="{ name: 'simulation', params: { id: project.id } }">驾驶仿真</router-link>
-          <router-link class="top__nav-link" :to="{ name: 'safety', params: { id: project.id } }">安全评价</router-link>
-        </div>
-        <div class="top__actions">
-          <button class="btn btn--sm" @click="capture">保存截图</button>
-          <button class="btn btn--sm" @click="resetCamera">复位视角</button>
-          <button class="btn btn--sm" @click="openSetup">范围设置</button>
-        </div>
-      </header>
+      <div class="scene-toolbar">
+        <button class="scene-toolbar__btn" type="button" @click="capture" title="保存截图">截图</button>
+        <button class="scene-toolbar__btn" type="button" @click="resetCamera" title="复位视角">复位</button>
+        <button class="scene-toolbar__btn" type="button" @click="openSetup" title="打开三维模型">模型</button>
+      </div>
 
       <aside class="panel-left scroll-thin">
         <div class="section-title">时间与光照</div>
@@ -527,13 +494,43 @@ const coordLabel = computed(() => {
 <style scoped>
 .scene-view {
   position: relative;
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
   background: #070a0e;
 }
 .scene-view__canvas {
   position: absolute;
   inset: 0;
+}
+.scene-toolbar {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 20;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid rgba(148, 178, 208, 0.18);
+  border-radius: 4px;
+  background: rgba(8, 12, 16, 0.65);
+  backdrop-filter: blur(8px);
+}
+.scene-toolbar__btn {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  padding: 5px 10px;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  cursor: pointer;
+  transition: color 0.16s, border-color 0.16s, background 0.16s;
+}
+.scene-toolbar__btn:hover {
+  color: var(--accent);
+  border-color: rgba(242, 163, 60, 0.35);
+  background: rgba(242, 163, 60, 0.08);
 }
 .scene-view__fail {
   position: absolute;

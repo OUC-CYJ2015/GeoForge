@@ -24,6 +24,8 @@ export interface AppConfig {
   subtitle: string
   /** 浏览器 favicon tag（留空则不渲染） */
   favicon?: string
+  /** 登录页背景图 URL（可配置）；留空则使用内置路网 SVG */
+  loginBg?: string
 }
 
 const STORAGE_KEY = 'geoforge.studio.appConfig.v2'
