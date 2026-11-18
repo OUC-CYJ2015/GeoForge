@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
+import { APP_CONFIG } from '@/config/app'
 import ToastHost from '@/components/ToastHost.vue'
 
 const route = useRoute()
@@ -24,7 +25,7 @@ function newProject() {
 <template>
   <div class="shell">
     <aside v-if="!isDashboard" class="rail">
-      <router-link to="/" class="rail__brand" title="GeoForge Studio · 三维地形引擎">
+      <router-link to="/" class="rail__brand" :title="APP_CONFIG.name">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <path d="M2 18c3.2-4.6 5.1-7 8-7s4.6 2.6 7 2.6c1.6 0 3.2-1 5-3" stroke="currentColor" stroke-width="1.2" opacity=".8" />
           <path d="M2 13.4c3.2-3.6 5-5.6 7.6-5.6 2.8 0 4.4 3 6.9 3 1.7 0 3.5-.9 5.5-2.8" stroke="currentColor" stroke-width="1.2" opacity=".45" />
@@ -38,7 +39,7 @@ function newProject() {
           to="/"
           class="rail__item"
           :class="{ 'is-active': route.name === 'library' }"
-          title="项目控制台"
+          :title="APP_CONFIG.name"
         >
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
             <rect x="2.5" y="2.5" width="6" height="6" stroke="currentColor" stroke-width="1.2" />

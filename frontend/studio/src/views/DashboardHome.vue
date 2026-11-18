@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
+import { APP_CONFIG } from '@/config/app'
 import type { PlaceResult, Project, ProjectStatus } from '@/types'
 import DashboardMap from '@/components/DashboardMap.vue'
 import NewProjectDialog from '@/components/NewProjectDialog.vue'
@@ -133,10 +134,10 @@ function widthText(p: Project) {
   <div class="dashboard">
     <header class="dash-top">
       <button class="brand" type="button" title="全部项目" @click="fitAll">
-        <span class="brand__mark">G</span>
+        <span class="brand__mark">{{ APP_CONFIG.brandMark }}</span>
         <span class="brand__text">
-          <span class="brand__eyebrow mono">GEOFORGE / PROJECT CONTROL</span>
-          <span class="brand__title">项目控制台</span>
+          <span class="brand__eyebrow mono">{{ APP_CONFIG.subtitle }}</span>
+          <span class="brand__title">{{ APP_CONFIG.name }}</span>
         </span>
       </button>
 

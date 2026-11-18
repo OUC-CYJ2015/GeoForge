@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
+import { APP_CONFIG } from '@/config/app'
 import type { Extent, TerrainParams } from '@/types'
 import MapCanvas from '@/components/MapCanvas.vue'
 import { toast } from '@/lib/toast'
@@ -192,7 +193,7 @@ const presets = [
   <div v-if="project" class="setup">
     <header class="setup__bar">
       <button class="back" @click="router.push({ name: 'library' })">
-        <span>←</span> 项目控制台
+        <span>←</span> {{ APP_CONFIG.shortName }}
       </button>
       <div class="setup__ident">
         <span class="eyebrow mono">{{ project.code }}</span>
@@ -204,6 +205,12 @@ const presets = [
             project.status === 'ready' ? '地形就绪' : project.status === 'downloading' ? `下载中 ${project.progress}%` : '草稿'
           }}
         </span>
+        <div class="top__nav">
+          <router-link class="top__nav-link" :to="{ name: 'drawings', params: { id: project.id } }">图纸</router-link>
+          <router-link class="top__nav-link" :to="{ name: 'models', params: { id: project.id } }">模型</router-link>
+          <router-link class="top__nav-link" :to="{ name: 'simulation', params: { id: project.id } }">仿真</router-link>
+          <router-link class="top__nav-link" :to="{ name: 'safety', params: { id: project.id } }">安全</router-link>
+        </div>
         <button class="btn" @click="openScene">三维场景</button>
         <button class="btn btn--primary" @click="download">
           {{ project.status === 'ready' ? '重新下载' : '下载地形与影像' }}

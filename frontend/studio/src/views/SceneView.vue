@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
+import { APP_CONFIG } from '@/config/app'
 import { TerrainScene, type ScenePick, type SceneStats } from '@/scene/TerrainScene'
 import type { SkyQuality } from '@/lib/sky/WorldSky'
 import type { Extent, Project } from '@/types'
@@ -348,7 +349,7 @@ const coordLabel = computed(() => {
     <template v-if="project && !webglError">
       <header class="top">
         <button class="top__back" @click="router.push({ name: 'library' })">
-          <span>←</span> 项目控制台
+          <span>←</span> {{ APP_CONFIG.shortName }}
         </button>
         <div class="top__ident">
           <span class="eyebrow mono">{{ project.code }} · 三维场景</span>
@@ -371,6 +372,12 @@ const coordLabel = computed(() => {
               skyStatus === 'ready' ? '大气在线' : skyStatus === 'error' ? '大气降级' : '大气装载'
             }}
           </span>
+        </div>
+        <div class="top__nav">
+          <router-link class="top__nav-link" :to="{ name: 'drawings', params: { id: project.id } }">图纸</router-link>
+          <router-link class="top__nav-link" :to="{ name: 'models', params: { id: project.id } }">模型</router-link>
+          <router-link class="top__nav-link" :to="{ name: 'simulation', params: { id: project.id } }">驾驶仿真</router-link>
+          <router-link class="top__nav-link" :to="{ name: 'safety', params: { id: project.id } }">安全评价</router-link>
         </div>
         <div class="top__actions">
           <button class="btn btn--sm" @click="capture">保存截图</button>
@@ -602,6 +609,26 @@ const coordLabel = computed(() => {
 .top__actions .btn {
   background: rgba(8, 12, 16, 0.6);
   backdrop-filter: blur(6px);
+}
+.top__nav {
+  display: flex;
+  gap: 4px;
+}
+.top__nav-link {
+  padding: 6px 12px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  transition: color 0.16s, border-color 0.16s, background 0.16s;
+}
+.top__nav-link:hover {
+  color: var(--accent);
+  border-color: rgba(242, 163, 60, 0.4);
+  background: var(--accent-soft);
 }
 
 /* 左侧控制面板 */

@@ -277,6 +277,14 @@ textarea {
   opacity: 0.42;
   cursor: not-allowed;
 }
+.btn.is-disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  position: relative;
+}
+.btn.is-disabled::after {
+  /* 权限锁定图标（可选，不影响布局） */
+}
 .btn--primary {
   background: var(--accent);
   border-color: var(--accent);
