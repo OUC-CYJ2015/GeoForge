@@ -33,7 +33,6 @@ const MAX_ZOOM = 16
 const host = ref<HTMLDivElement>()
 const size = reactive({ w: 1, h: 1 })
 const view = reactive({ lon: 105, lat: 36, zoom: 5 })
-const showExtent = ref(true)
 
 const z = computed(() => Math.round(view.zoom))
 const scale = computed(() => 2 ** (view.zoom - z.value))
@@ -153,21 +152,6 @@ const markers = computed(() =>
     }
   }),
 )
-
-const selectedProject = computed(() => props.projects.find((p) => p.id === props.selectedId) ?? null)
-
-const selectionBox = computed(() => {
-  const p = selectedProject.value
-  if (!showExtent.value || !p) return null
-  const nw = toScreen(p.extent.west, p.extent.north)
-  const se = toScreen(p.extent.east, p.extent.south)
-  return {
-    x: Math.min(nw.x, se.x),
-    y: Math.min(nw.y, se.y),
-    w: Math.abs(se.x - nw.x),
-    h: Math.abs(se.y - nw.y),
-  }
-})
 
 /* ---------------- 比例尺 ---------------- */
 const metersPerPixel = computed(
@@ -332,16 +316,7 @@ defineExpose({ flyTo, fitProjects, zoomAt, getView: () => ({ ...view }) })
       />
     </div>
 
-    <svg class="dmap__overlay" aria-hidden="true">
-      <rect
-        v-if="selectionBox"
-        :x="selectionBox.x"
-        :y="selectionBox.y"
-        :width="selectionBox.w"
-        :height="selectionBox.h"
-        class="dmap__extent"
-      />
-    </svg>
+    <svg class="dmap__overlay" aria-hidden="true" />
 
     <button
       v-for="m in markers"
@@ -388,13 +363,6 @@ defineExpose({ flyTo, fitProjects, zoomAt, getView: () => ({ ...view }) })
       <button type="button" title="放大" @click="zoomAt(1)">＋</button>
       <button type="button" title="缩小" @click="zoomAt(-1)">－</button>
       <button type="button" title="全部项目" @click="fitProjects()">◎</button>
-      <button
-        type="button"
-        title="范围框"
-        class="dmap__extent-toggle"
-        :class="{ 'is-on': showExtent }"
-        @click="showExtent = !showExtent"
-      >▢</button>
     </div>
   </div>
 </template>
@@ -440,12 +408,6 @@ defineExpose({ flyTo, fitProjects, zoomAt, getView: () => ({ ...view }) })
   width: 100%;
   height: 100%;
   pointer-events: none;
-}
-.dmap__extent {
-  fill: rgba(242, 163, 60, 0.08);
-  stroke: rgba(242, 163, 60, 0.85);
-  stroke-width: 1.4;
-  stroke-dasharray: 5 4;
 }
 
 /* 路网叠加 */
@@ -600,9 +562,5 @@ defineExpose({ flyTo, fitProjects, zoomAt, getView: () => ({ ...view }) })
 .dmap__zoom button:hover {
   color: #f2a33c;
   background: rgba(242, 163, 60, 0.08);
-}
-.dmap__extent-toggle.is-on {
-  color: #f2a33c !important;
-  background: rgba(242, 163, 60, 0.14) !important;
 }
 </style>

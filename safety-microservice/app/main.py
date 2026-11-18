@@ -12,6 +12,7 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 # 确保 app 包可导入
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,6 +26,7 @@ from app.engine.scoring import (
     build_metrics,
     map_score_to_level,
 )
+from app.report.structure import LEVEL_CN, SUGGESTION, compose_sections
 from app.models import (
     ApiResponse,
     AuditEntry,
@@ -98,11 +100,31 @@ async def list_rules():
 async def generate_report(req: GenerateReportRequest) -> dict:
     """接收评价上下文 → 执行规则引擎 → 返回 SafetyReport 草稿"""
 
-    # 1. 构建 EvaluationContext
+    # 1. 构建 EvaluationContext（含图纸线形参数与驾驶仿真动态指标）
     ctx = EvaluationContext(
         road_grade=req.road_grade or "first_class",
         design_speed_kmh=req.design_speed_kmh or 80,
     )
+    for field in ("curve_radius_m", "max_grade_pct", "vertical_curve_radius_m",
+                  "cross_slope_pct", "sight_distance_m", "lane_width_m", "lane_count"):
+        val = getattr(req, field, None)
+        if val is not None:
+            setattr(ctx, field, val)
+    if req.simulation:
+        sim = req.simulation
+        ctx.avg_speed_kmh = sim.avg_speed_kmh
+        ctx.max_speed_kmh = sim.max_speed_kmh
+        ctx.over_speed_ratio = sim.over_speed_ratio
+        ctx.min_ttc_sec = sim.min_ttc_sec
+        ctx.headway_sec = sim.headway_sec
+        ctx.lane_deviation_cm = sim.lane_deviation_cm
+        ctx.lon_accel_ms2 = sim.lon_accel_ms2
+        ctx.takeover_count = sim.takeover_count
+        ctx.collision = sim.collision
+        if sim.weather:
+            ctx.weather = sim.weather
+        if sim.traffic:
+            ctx.traffic = sim.traffic
 
     # 2. 执行所有适用规则
     grade = ctx.road_grade
@@ -131,21 +153,34 @@ async def generate_report(req: GenerateReportRequest) -> dict:
     # 4. 聚合风险点
     hazards = _aggregate_hazards(rule_results)
 
-    # 5. 生成章节（自动生成骨架，body 后续可人工编辑）
-    sections = _compose_sections(rule_results, metrics, total_score, level, ctx)
+    # 5. 按 JTG B05-2015 十二章结构编排报告章节
+    project_name = req.project_name or req.name or f"安全评价 · {req.project_id[:8]}"
+    sections = compose_sections(
+        ctx=ctx,
+        rule_results=rule_results,
+        metrics=metrics,
+        hazards=hazards,
+        total_score=total_score,
+        level=level,
+        project_name=project_name,
+        phase=req.phase,
+    )
 
     # 6. 组装 SafetyReport
     report = SafetyReport(
         id=_new_id("sr"),
         project_id=req.project_id,
-        name=req.name or f"安全评价 · {req.project_id[:8]}",
+        project_name=project_name,
+        phase=req.phase,
+        compiler=req.compiler,
+        name=req.name or project_name,
         run_id=req.run_id,
         drawing_ids=req.drawing_ids,
         generated_at=int(__import__("time").time() * 1000),
         level=level,
         total_score=total_score,
         metrics=metrics,
-        summary=_compose_summary(total_score, level, grade, ctx.design_speed_kmh),
+        summary=_compose_summary(total_score, level, grade, ctx.design_speed_kmh, hazards),
         hazards=hazards,
         status="draft",
         version=1,
@@ -228,18 +263,42 @@ async def transition_report(report_id: str, action: str, actor: str = "system", 
 
 
 @app.get("/reports/{report_id}/export")
-async def export_report(report_id: str, format: str = "docx"):
-    """导出 Word 或 PDF —— 当前返回占位 JSON（docx_builder.py / pdf_builder.py 完成后接真实实现）"""
+def export_report(report_id: str, format: str = "docx"):
+    """导出 Word / PDF 报告（按 JTG B05-2015 十二章版式）
+
+    同步函数：Playwright 同步 API 不能运行在事件循环线程中，交给线程池执行。
+    """
     r = _reports.get(report_id)
     if not r:
         raise HTTPException(404, f"报告 {report_id} 不存在")
-    return ApiResponse(ok=True, data={
-        "format": format,
-        "reportId": report_id,
-        "note": f"导出占位实现，{format} builder 完成后返回真实文件",
-        "sections": len(r.sections),
-        "hazards": len(r.hazards),
-    }).model_dump(by_alias=True)
+
+    fmt = (format or "docx").lower()
+    out_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "exports")
+
+    if fmt == "docx":
+        from app.report.docx_builder import build as build_docx
+        path = build_docx(r, out_dir)
+        media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        filename = f"{r.name or '安全性评价报告'}_{r.id}.docx"
+    elif fmt == "pdf":
+        from app.report.pdf_builder import build as build_pdf
+        path, note = build_pdf(r, out_dir)
+        if not path:
+            raise HTTPException(503, note)
+        media = "application/pdf"
+        filename = f"{r.name or '安全性评价报告'}_{r.id}.pdf"
+    else:
+        raise HTTPException(400, f"不支持的导出格式: {format}")
+
+    r.audit_chain.append(AuditEntry(
+        actor="system", action="export",
+        ts=int(__import__("time").time() * 1000),
+        comment=f"导出 {fmt.upper()}",
+    ))
+    r.pdf_url = path if fmt == "pdf" else r.pdf_url
+    r.docx_url = path if fmt == "docx" else r.docx_url
+
+    return FileResponse(path, media_type=media, filename=filename)
 
 
 # —— 内部辅助 ——
@@ -266,7 +325,10 @@ def _aggregate_hazards(rule_results: list[RuleResult]) -> list[HazardPoint]:
             category=rule_cls.category if rule_cls else "未分类",
             severity=severity,
             description=(evidence.detail if evidence else "") or f"规则 {rr.rule_id} 未通过检查",
-            suggestion=f"对照 {rr.spec_ref} 进行整改；建议由工程师结合实地情况制定方案",
+            suggestion=SUGGESTION.get(
+                rr.rule_id,
+                f"对照 {rr.spec_ref} 进行整改；建议由工程师结合实地情况制定方案",
+            ),
             location={
                 "chainageStart": evidence.chainage if evidence else None,
                 "lon": evidence.lon if evidence else None,
@@ -277,84 +339,20 @@ def _aggregate_hazards(rule_results: list[RuleResult]) -> list[HazardPoint]:
     return hazards
 
 
-def _compose_sections(
-    rule_results: list[RuleResult],
-    metrics: list,
-    total_score: float,
+def _compose_summary(
+    total: float,
     level: str,
-    ctx: EvaluationContext,
-) -> list[ReportSection]:
-    """按计划中 8 章模板组装 ReportSection 骨架（body 自动生成 Markdown）"""
-    def _body_for(title: str, rules_for_section: list[RuleResult]) -> str:
-        lines = [f"## {title}\n"]
-        if not rules_for_section:
-            lines.append("_无相关规则执行结果_\n")
-            return "\n".join(lines)
-        for rr in rules_for_section:
-            rule_cls = RuleRegistry.get(rr.rule_id)
-            status = "✅" if rr.is_pass else "❌"
-            lines.append(f"### {status} {rule_cls.label if rule_cls else rr.rule_id}")
-            lines.append(f"- 规范: `{rr.spec_ref}`")
-            if rr.actual is not None:
-                lines.append(f"- 实测: **{rr.actual}**")
-            if rr.required is not None:
-                lines.append(f"- 要求: {rr.required}")
-            lines.append(f"- 得分: {rr.score}/100")
-            if rr.evidence:
-                lines.append(f"- 证据: {rr.evidence[0].detail}")
-            lines.append("")
-        return "\n".join(lines)
-
-    # 按 category 分组
-    static_rules = [r for r in rule_results if RuleRegistry.get(r.rule_id) and RuleRegistry.get(r.rule_id).category in ("平面线形", "纵断面", "横断面", "视距")]
-    dynamic_rules = [r for r in rule_results if RuleRegistry.get(r.rule_id) and RuleRegistry.get(r.rule_id).category == "动态运行"]
-    env_rules = [r for r in rule_results if r not in static_rules and r not in dynamic_rules]
-
-    return [
-        ReportSection(section_no="1", title="项目概况", auto_generated=True, body=(
-            f"## 1. 项目概况\n\n"
-            f"- **公路等级**: {ctx.road_grade}\n"
-            f"- **设计速度**: {ctx.design_speed_kmh} km/h\n"
-            f"- **评价依据**: JTG D20-2017, JTG B01-2014, JTG D82-2012\n"
-            f"- **天气条件**: {ctx.weather}\n\n"
-        )),
-        ReportSection(section_no="2", title="评价方法与指标体系", auto_generated=True, body=(
-            f"## 2. 评价方法\n\n"
-            f"- 规则引擎版本: JTG_D20_2017\n"
-            f"- 适用规则集: {len(rule_results)} 条\n"
-            f"- 静态规则: {len(static_rules)} 条 / 动态规则: {len(dynamic_rules)} 条\n\n"
-            f"_本章权重集来自 WEIGHT_TABLE，按 {ctx.road_grade} 自动选取。_\n"
-        )),
-        ReportSection(section_no="3", title="静态几何安全评价", auto_generated=True, body=_body_for("3. 静态几何安全", static_rules)),
-        ReportSection(section_no="4", title="动态运行安全评价", auto_generated=True, body=_body_for("4. 动态运行安全", dynamic_rules)),
-        ReportSection(section_no="5", title="环境与风险识别", auto_generated=True, body=_body_for("5. 环境与风险", env_rules)),
-        ReportSection(section_no="6", title="综合评价结论", auto_generated=True, body=(
-            f"## 6. 综合评价结论\n\n"
-            f"- **综合得分**: **{total_score} / 100**\n"
-            f"- **安全等级**: **{level}**\n\n"
-            f"_详细分项得分见正文各章节，整改建议见第 7 章。_\n"
-        )),
-        ReportSection(section_no="7", title="整改建议", auto_generated=True, body=(
-            f"## 7. 整改建议\n\n"
-            f"_本章由工程师基于规则引擎结果手动编写。智能体（DeepSeek Harness）增强后将自动补充建议方案。_\n"
-        )),
-        ReportSection(section_no="8", title="附录", auto_generated=True, body=(
-            f"## 8. 附录\n\n"
-            f"- 规则引擎原始执行结果: {len(rule_results)} 条\n"
-            f"- 风险点数: {len([r for r in rule_results if not r.is_pass])}\n\n"
-            f"_完整证据链和规范条文原文见微服务 ruleResults 字段。_\n"
-        )),
-    ]
-
-
-def _compose_summary(total: float, level: str, grade: RoadGrade, speed: int) -> str:
-    level_cn = {"excellent": "优秀", "good": "良好", "average": "一般", "poor": "较差", "critical": "危险"}[level]
+    grade: RoadGrade,
+    speed: int,
+    hazards: list[HazardPoint] | None = None,
+) -> str:
+    level_cn = LEVEL_CN.get(level, level)
+    bad = len(hazards or [])
+    tail = f"共识别风险点 {bad} 处，主要问题及建议措施见第 12.9 节。" if bad else "本次评价未发现突出问题。"
     return (
-        f"本报告针对 {grade}（设计速度 {speed} km/h）进行安全评价，"
-        f"综合得分 **{total}/100**，安全等级「{level_cn}」。"
-        f"共执行 {len(RuleRegistry.filter_by_grade(grade))} 条规则，"
-        f"其中 {sum(1 for _ in [])} 条未满足规范。"
-        f"详细风险点和整改建议见正文。"
+        f"本报告依据《公路项目安全性评价规范》（JTG B05—2015）对 {grade}（设计速度 {speed} km/h）"
+        f"进行安全性评价，综合评价得分 {total:.1f} 分（百分制），安全等级为“{level_cn}”。"
+        f"共执行规则 {len(RuleRegistry.filter_by_grade(grade))} 条，{tail}"
     )
 
 

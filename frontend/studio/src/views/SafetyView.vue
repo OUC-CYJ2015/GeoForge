@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
-import type { SafetyLevel, SafetyReport } from '@/types'
+import type { ExpertOpinion, SafetyLevel, SafetyReport, SafetyReportSection } from '@/types'
+import ReportPreview from '@/components/safety/ReportPreview.vue'
+import AgentChatPanel from '@/components/safety/AgentChatPanel.vue'
 import { toast } from '@/lib/toast'
 
 const route = useRoute()
@@ -23,12 +25,54 @@ const selected = computed<SafetyReport | null>(() => {
   return reports.value[0] ?? null
 })
 
+const tab = ref<'overview' | 'content' | 'opinions'>('overview')
+const previewing = ref(false)
+
+/** 章节正文编辑草稿：key = sectionNo || title */
+const draft = ref<Record<string, string>>({})
+
+/** 智能体对话框 */
+const agentOpen = ref(true)
+const activeSectionKey = ref<string | null>(null)
+const activeSection = computed<SafetyReportSection | null>(() => {
+  const list = selected.value?.sections ?? []
+  return list.find((s) => sectionKey(s) === activeSectionKey.value) ?? list[0] ?? null
+})
+
+function sectionKey(s: SafetyReportSection) {
+  return s.sectionNo || s.title
+}
+
+function syncDraft(r: SafetyReport | null) {
+  const next: Record<string, string> = {}
+  for (const s of r?.sections ?? []) next[sectionKey(s)] = s.body
+  draft.value = next
+}
+
+watch(selected, (r) => {
+  syncDraft(r)
+  activeSectionKey.value = null
+}, { immediate: true })
+
+/** 将智能体输出写入当前章节草稿 */
+function applyAgentText(payload: { text: string; mode: 'replace' | 'append' }) {
+  const sec = activeSection.value
+  if (!sec) return
+  const key = sectionKey(sec)
+  draft.value[key] =
+    payload.mode === 'replace'
+      ? payload.text
+      : [draft.value[key]?.trim(), payload.text].filter(Boolean).join('\n')
+  toast(payload.mode === 'replace' ? '已用智能体稿件替换本节草稿' : '已写入本节草稿，请保存本章', 'ok')
+}
+
 function generate() {
   const report = store.generateReport({
     projectId: id.value,
     runId: generateTargetRunId.value ?? undefined,
   })
   selectedId.value = report.id
+  tab.value = 'overview'
   toast('安全评价报告已生成', 'ok')
 }
 
@@ -38,10 +82,88 @@ function remove(r: SafetyReport) {
   toast('已删除报告', 'ok')
 }
 
-function exportPdf(r: SafetyReport) {
-  // 浏览器端占位：打印页面
-  toast('PDF 导出已提交（后端接入后自动下载）', 'ok')
-  console.info('[safety] export as PDF', r.id)
+function initSections() {
+  if (!selected.value) return
+  store.initReportSections(selected.value.id)
+  syncDraft(selected.value)
+  toast('已生成报告正文结构', 'ok')
+}
+
+function saveSection(sec: SafetyReportSection) {
+  if (!selected.value) return
+  const key = sectionKey(sec)
+  store.updateSection(selected.value.id, sec.sectionNo, { body: draft.value[key] ?? '' })
+  toast('章节已保存', 'ok')
+}
+
+function saveAllSections() {
+  if (!selected.value) return
+  for (const sec of selected.value.sections) {
+    const key = sectionKey(sec)
+    if ((draft.value[key] ?? '') !== sec.body) {
+      store.updateSection(selected.value.id, sec.sectionNo, { body: draft.value[key] ?? '' })
+    }
+  }
+  toast('全部章节已保存', 'ok')
+}
+
+/* —— 专家意见 —— */
+
+const opinionForm = reactive({
+  expertName: '',
+  organization: '',
+  title: '',
+  category: 'general' as ExpertOpinion['category'],
+  content: '',
+  adopted: false,
+})
+
+const categoryLabel: Record<ExpertOpinion['category'], string> = {
+  general: '综合',
+  route: '路线',
+  subgrade: '路基路面',
+  bridge: '桥梁',
+  interchange: '互通立交',
+  traffic: '交通工程',
+  other: '其他',
+}
+
+const opinions = computed(() => selected.value?.expertOpinions ?? [])
+
+function addOpinion() {
+  if (!selected.value) return
+  if (!opinionForm.expertName.trim() || !opinionForm.content.trim()) {
+    toast('请填写专家姓名与意见内容', 'warn')
+    return
+  }
+  store.addExpertOpinion(selected.value.id, { ...opinionForm })
+  opinionForm.expertName = ''
+  opinionForm.organization = ''
+  opinionForm.title = ''
+  opinionForm.category = 'general'
+  opinionForm.content = ''
+  opinionForm.adopted = false
+  toast('专家意见已添加', 'ok')
+}
+
+function toggleOpinion(op: ExpertOpinion) {
+  if (!selected.value) return
+  store.updateExpertOpinion(selected.value.id, op.id, { adopted: !op.adopted })
+}
+
+function saveReply(op: ExpertOpinion, reply: string) {
+  if (!selected.value) return
+  store.updateExpertOpinion(selected.value.id, op.id, { reply })
+}
+
+function removeOpinion(op: ExpertOpinion) {
+  if (!selected.value) return
+  store.removeExpertOpinion(selected.value.id, op.id)
+  toast('已删除该条意见', 'ok')
+}
+
+function exportPdf() {
+  previewing.value = true
 }
 
 function downloadJson(r: SafetyReport) {
@@ -115,7 +237,7 @@ const severityLabel = { low: '低', medium: '中', high: '高', critical: '严�
         <template v-else>
           <section class="report-hero">
             <div class="report-hero__left">
-              <p class="eyebrow mono">{{ new Date(selected.generatedAt).toLocaleDateString('zh-CN') }}</p>
+              <p class="eyebrow mono">{{ new Date(selected.generatedAt).toLocaleDateString('zh-CN') }} · v{{ selected.version }}</p>
               <h1 class="display report-hero__title">{{ selected.name }}</h1>
               <p class="report-hero__summary">{{ selected.summary }}</p>
             </div>
@@ -133,48 +255,200 @@ const severityLabel = { low: '低', medium: '中', high: '高', critical: '严�
             </div>
           </section>
 
-          <section class="report-metrics">
-            <span class="section-title">分项指标</span>
-            <div class="metrics-list">
-              <div v-for="m in selected.metrics" :key="m.key" class="m-row">
-                <div class="m-row__meta">
-                  <div class="m-row__name">{{ m.label }}</div>
-                  <div class="m-row__note mono">{{ m.note ?? '' }}</div>
-                </div>
-                <div class="m-row__bar">
-                  <div class="m-row__fill" :style="{ width: `${m.score}%` }" :data-score="m.score" />
-                </div>
-                <div class="m-row__right">
-                  <span class="m-row__score num">{{ m.score }}</span>
-                  <span class="m-row__weight mono">× {{ m.weight.toFixed(2) }}</span>
+          <nav class="tabs">
+            <button class="tab" :class="{ 'is-on': tab === 'overview' }" @click="tab = 'overview'">评价概览</button>
+            <button class="tab" :class="{ 'is-on': tab === 'content' }" @click="tab = 'content'">
+              正文编辑 <span class="tab__count">{{ selected.sections.length }}</span>
+            </button>
+            <button class="tab" :class="{ 'is-on': tab === 'opinions' }" @click="tab = 'opinions'">
+              专家意见 <span class="tab__count">{{ opinions.length }}</span>
+            </button>
+          </nav>
+
+          <!-- 评价概览 -->
+          <template v-if="tab === 'overview'">
+            <section class="report-metrics">
+              <span class="section-title">分项指标</span>
+              <div class="metrics-list">
+                <div v-for="m in selected.metrics" :key="m.key" class="m-row">
+                  <div class="m-row__meta">
+                    <div class="m-row__name">{{ m.label }}</div>
+                    <div class="m-row__note mono">{{ m.note ?? '' }}</div>
+                  </div>
+                  <div class="m-row__bar">
+                    <div class="m-row__fill" :style="{ width: `${m.score}%` }" :data-score="m.score" />
+                  </div>
+                  <div class="m-row__right">
+                    <span class="m-row__score num">{{ m.score }}</span>
+                    <span class="m-row__weight mono">× {{ m.weight.toFixed(2) }}</span>
+                  </div>
                 </div>
               </div>
+            </section>
+
+            <section class="report-hazards">
+              <span class="section-title">风险点定位（{{ selected.hazards.length }}）</span>
+              <div class="hazards">
+                <article v-for="(h, i) in selected.hazards" :key="i" class="h-card">
+                  <div class="h-card__top">
+                    <h4>{{ h.title }}</h4>
+                    <span class="chip" :style="{ color: severityColor[h.severity], borderColor: severityColor[h.severity] }">
+                      {{ severityLabel[h.severity] }}级风险
+                    </span>
+                  </div>
+                  <p class="h-card__cat mono">{{ h.category }}</p>
+                  <p class="h-card__desc">{{ h.description }}</p>
+                  <div v-if="h.suggestion" class="h-card__sug">
+                    <span class="mono">建议</span>
+                    <p>{{ h.suggestion }}</p>
+                  </div>
+                </article>
+              </div>
+            </section>
+          </template>
+
+          <!-- 正文编辑 -->
+          <section v-if="tab === 'content'" class="panel">
+            <div class="panel__head">
+              <span class="section-title">报告正文 · {{ selected.sections.length }} 节</span>
+              <div class="panel__actions">
+                <button v-if="!selected.sections.length" class="btn btn--sm" @click="initSections" v-permission="'safety.edit_report'">
+                  初始化章节
+                </button>
+                <button
+                  class="btn btn--sm"
+                  :class="{ 'btn--primary': agentOpen }"
+                  @click="agentOpen = !agentOpen"
+                >
+                  {{ agentOpen ? '收起智能体' : '智能体对话' }}
+                </button>
+                <button class="btn btn--sm btn--primary" @click="saveAllSections" v-permission="'safety.edit_report'">
+                  全部保存
+                </button>
+              </div>
+            </div>
+
+            <div class="content-grid" :class="{ 'content-grid--with-agent': agentOpen }">
+              <div class="content-main">
+                <div v-if="!selected.sections.length" class="empty empty--sm">
+                  <p class="mono">该报告暂无正文结构，点击“初始化章节”按评价结果生成可编辑正文。</p>
+                </div>
+                <div v-else class="sec-list">
+                  <article
+                    v-for="sec in selected.sections"
+                    :key="sectionKey(sec)"
+                    class="sec-card"
+                    :class="[
+                      `sec-card--l${sec.level ?? 1}`,
+                      { 'is-active': activeSection && sectionKey(sec) === sectionKey(activeSection) },
+                    ]"
+                  >
+                    <header class="sec-card__head">
+                      <div class="sec-card__title">
+                        <span class="sec-card__no mono">{{ sec.sectionNo || '附件' }}</span>
+                        <strong>{{ sec.title }}</strong>
+                      </div>
+                      <span class="chip" :class="{ 'chip--muted': sec.autoGenerated }">
+                        {{ sec.autoGenerated ? '自动生成' : '人工编辑' }}
+                      </span>
+                    </header>
+                    <textarea
+                      v-model="draft[sectionKey(sec)]"
+                      class="input sec-card__body"
+                      rows="4"
+                      placeholder="填写本章节正文……"
+                      @focus="activeSectionKey = sectionKey(sec)"
+                    />
+                    <footer class="sec-card__foot">
+                      <span class="mono">{{ (draft[sectionKey(sec)] ?? '').length }} 字符</span>
+                      <button class="btn btn--sm" @click="saveSection(sec)" v-permission="'safety.edit_report'">保存本章</button>
+                    </footer>
+                  </article>
+                </div>
+              </div>
+
+              <AgentChatPanel
+                v-if="agentOpen"
+                :report="selected"
+                :section="activeSection"
+                @apply="applyAgentText"
+              />
             </div>
           </section>
 
-          <section class="report-hazards">
-            <span class="section-title">风险点定位（{{ selected.hazards.length }}）</span>
-            <div class="hazards">
-              <article v-for="(h, i) in selected.hazards" :key="i" class="h-card">
-                <div class="h-card__top">
-                  <h4>{{ h.title }}</h4>
-                  <span class="chip" :style="{ color: severityColor[h.severity], borderColor: severityColor[h.severity] }">
-                    {{ severityLabel[h.severity] }}级风险
-                  </span>
-                </div>
-                <p class="h-card__cat mono">{{ h.category }}</p>
-                <p class="h-card__desc">{{ h.description }}</p>
-                <div v-if="h.suggestion" class="h-card__sug">
-                  <span class="mono">建议</span>
-                  <p>{{ h.suggestion }}</p>
-                </div>
+          <!-- 专家意见 -->
+          <section v-if="tab === 'opinions'" class="panel">
+            <div class="panel__head">
+              <span class="section-title">专家意见 · {{ opinions.length }} 条</span>
+              <span class="mono panel__hint">意见将作为报告附件参与预览与导出</span>
+            </div>
+
+            <div class="op-form">
+              <div class="field">
+                <label class="field__label">专家姓名 *</label>
+                <input v-model="opinionForm.expertName" class="input" placeholder="如：张建国" />
+              </div>
+              <div class="field">
+                <label class="field__label">所在单位</label>
+                <input v-model="opinionForm.organization" class="input" placeholder="如：省交通规划设计院" />
+              </div>
+              <div class="field">
+                <label class="field__label">职务 / 职称</label>
+                <input v-model="opinionForm.title" class="input" placeholder="如：教授级高工" />
+              </div>
+              <div class="field">
+                <label class="field__label">专业方向</label>
+                <select v-model="opinionForm.category" class="input">
+                  <option v-for="(label, key) in categoryLabel" :key="key" :value="key">{{ label }}</option>
+                </select>
+              </div>
+              <div class="field field--wide">
+                <label class="field__label">意见内容 *</label>
+                <textarea v-model="opinionForm.content" class="input" rows="3" placeholder="请填写专家评审意见……" />
+              </div>
+              <label class="op-form__adopt">
+                <input v-model="opinionForm.adopted" type="checkbox" /> 直接标记为采纳
+              </label>
+              <button class="btn btn--primary" @click="addOpinion" v-permission="'safety.edit_report'">添加意见</button>
+            </div>
+
+            <div v-if="!opinions.length" class="empty empty--sm">
+              <p class="mono">尚未添加专家意见</p>
+            </div>
+            <div v-else class="op-list">
+              <article v-for="op in opinions" :key="op.id" class="op-card">
+                <header class="op-card__head">
+                  <div class="op-card__who">
+                    <strong>{{ op.expertName }}</strong>
+                    <span class="mono">{{ [op.organization, op.title].filter(Boolean).join(' · ') || '—' }}</span>
+                    <span class="chip">{{ categoryLabel[op.category] }}</span>
+                  </div>
+                  <span class="mono">{{ new Date(op.createdAt).toLocaleString('zh-CN') }}</span>
+                </header>
+                <p class="op-card__content">{{ op.content }}</p>
+                <input
+                  class="input op-card__reply"
+                  :value="op.reply ?? ''"
+                  placeholder="处理说明 / 回复（失焦保存）"
+                  @change="saveReply(op, ($event.target as HTMLInputElement).value)"
+                />
+                <footer class="op-card__foot">
+                  <label class="op-card__adopt">
+                    <input type="checkbox" :checked="op.adopted" @change="toggleOpinion(op)" /> 采纳此意见
+                  </label>
+                  <button class="btn btn--sm btn--ghost" @click="removeOpinion(op)" v-permission="'safety.edit_report'">
+                    删除
+                  </button>
+                </footer>
               </article>
             </div>
           </section>
 
           <section class="report-footer">
+            <button class="btn" @click="tab = 'content'">编辑正文</button>
+            <button class="btn" @click="previewing = true">预览报告</button>
             <button class="btn" @click="downloadJson(selected)" v-permission="'safety.export_json'">下载 JSON</button>
-            <button class="btn btn--primary" @click="exportPdf(selected)" v-permission="'safety.export_pdf'">导出 PDF 报告</button>
+            <button class="btn btn--primary" @click="exportPdf()" v-permission="'safety.export_pdf'">导出 PDF 报告</button>
           </section>
         </template>
       </section>
@@ -211,8 +485,9 @@ const severityLabel = { low: '低', medium: '中', high: '高', critical: '严�
         </div>
       </aside>
     </div>
-</template>
 
+  <ReportPreview v-if="previewing && selected" :report="selected" @close="previewing = false" />
+</template>
 <style scoped>
 .safety {
   display: grid;
@@ -513,5 +788,251 @@ const severityLabel = { low: '低', medium: '中', high: '高', critical: '严�
   margin-top: 20px;
   padding-top: 14px;
   border-top: 1px dashed var(--line);
+}
+/* —— 标签页 —— */
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin: 16px 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  padding: 8px 14px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab.is-on {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.tab__count {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 9px;
+  background: var(--panel-2, rgba(255, 255, 255, 0.06));
+  font-size: 11px;
+  text-align: center;
+}
+
+/* —— 通用面板 —— */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 8px;
+}
+
+.panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.panel__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.panel__hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.empty--sm {
+  padding: 26px 0;
+  font-size: 12px;
+}
+
+.chip--muted {
+  opacity: 0.6;
+}
+
+/* —— 章节编辑 —— */
+.content-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.content-grid--with-agent {
+  grid-template-columns: minmax(0, 1fr) 350px;
+}
+
+.content-main {
+  min-width: 0;
+}
+
+.sec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sec-card {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.sec-card.is-active {
+  border-color: rgba(242, 163, 60, 0.45);
+  box-shadow: 0 0 0 1px rgba(242, 163, 60, 0.12);
+}
+
+.sec-card--l1 {
+  border-left: 3px solid var(--accent);
+}
+
+.sec-card--l2 {
+  margin-left: 14px;
+}
+
+.sec-card--l3 {
+  margin-left: 28px;
+}
+
+.sec-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.sec-card__title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.sec-card__no {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.sec-card__body {
+  width: 100%;
+  resize: vertical;
+  min-height: 84px;
+  line-height: 1.7;
+  font-family: inherit;
+}
+
+.sec-card__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* —— 专家意见 —— */
+.op-form {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.field--wide {
+  grid-column: 1 / -1;
+}
+
+.op-form__adopt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.op-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.op-card {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.op-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.op-card__who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.op-card__content {
+  margin: 10px 0;
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+
+.op-card__reply {
+  width: 100%;
+}
+
+.op-card__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+
+.op-card__adopt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+@media (max-width: 1280px) {
+  .content-grid--with-agent {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1100px) {
+  .op-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 </style>

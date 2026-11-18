@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
 import type { ScenarioDifficulty, ScenarioTraffic, ScenarioWeather, SimRun, SimScenario } from '@/types'
+import SimStage from '@/components/sim/SimStage.vue'
+import type { EngineLogLevel, SimResult } from '@/simulation/engine'
 import { toast } from '@/lib/toast'
 
 const route = useRoute()
@@ -16,6 +18,9 @@ const runs = computed(() => store.runsOf(id.value))
 
 const selectedScenarioId = ref<string | null>(null)
 const selectedRun = ref<SimRun | null>(null)
+
+const stageRef = ref<InstanceType<typeof SimStage> | null>(null)
+const runningRunId = ref<string | null>(null)
 
 // 默认选中第一个未执行/最新运行的工况
 watch(
@@ -103,18 +108,57 @@ function aiGenerate() {
   toast('AI 已生成 5 个典型工况', 'ok')
 }
 
-function runScenario() {
-  if (!selectedScenario.value) return
+function runScenario(target?: SimScenario) {
+  const sc = target ?? selectedScenario.value
+  if (!sc) return
+  if (runningRunId.value) {
+    toast('已有仿真在运行，请先等待完成或取消', 'warn')
+    return
+  }
   const queryModel = route.query.modelId as string | undefined
   const run = store.startRun({
-    scenarioId: selectedScenario.value.id,
+    scenarioId: sc.id,
     modelId: queryModel,
+    auto: false,
   })
+  selectedScenarioId.value = sc.id
   selectedRun.value = run
+  runningRunId.value = run.id
+  stageRef.value?.run(sc)
+  toast(`仿真已启动 · ${sc.name}`, 'ok')
+}
+
+function onStageTick(payload: { progress: number; t: number }) {
+  if (!runningRunId.value) return
+  store.updateRun(runningRunId.value, { progress: Math.min(99, Math.round(payload.progress)) })
+}
+
+function onStageLog(payload: { level: EngineLogLevel; text: string }) {
+  if (!runningRunId.value) return
+  store.pushRunLog(runningRunId.value, payload.level, payload.text)
+}
+
+function onStageFinish(result: SimResult) {
+  const runId = runningRunId.value
+  if (!runId) return
+  store.finishRun(runId, {
+    metrics: result.metrics,
+    collision: result.collision,
+    takeover: result.takeover,
+  })
+  runningRunId.value = null
+  toast(
+    result.collision ? '仿真完成 · 检测到碰撞冲突风险' : '仿真完成 · 真实运行指标已归档',
+    result.collision ? 'warn' : 'ok',
+  )
 }
 
 function cancelRun(r: SimRun) {
   store.cancelRun(r.id)
+  if (runningRunId.value === r.id) {
+    runningRunId.value = null
+    stageRef.value?.reset()
+  }
 }
 
 function goSafety(r: SimRun) {
@@ -166,6 +210,14 @@ const diffColor: Record<ScenarioDifficulty, string> = {
             <button class="btn btn--primary" @click="aiGenerate()" v-permission="'simulation.generate_scenario'">✨ AI 一键生成 5 工况</button>
           </div>
         </header>
+
+        <SimStage
+          ref="stageRef"
+          :scenario="selectedScenario"
+          @tick="onStageTick"
+          @log="onStageLog"
+          @finish="onStageFinish"
+        />
 
         <div v-if="formOpen" class="form-card">
           <div class="form-card__head">
@@ -258,7 +310,7 @@ const diffColor: Record<ScenarioDifficulty, string> = {
               <span>· {{ fmtDuration(s.durationSec) }}</span>
             </div>
             <div class="s-card__foot" @click.stop>
-              <button class="btn btn--sm btn--primary" @click="runScenario()" v-permission="'simulation.run'">执行仿真</button>
+              <button class="btn btn--sm btn--primary" @click="runScenario(s)" v-permission="'simulation.run'">执行仿真</button>
               <button class="btn btn--sm btn--ghost" @click="removeScenario(s)" v-permission="'simulation.delete'">删除</button>
             </div>
           </article>
@@ -680,4 +732,21 @@ const diffColor: Record<ScenarioDifficulty, string> = {
 .log-warn .log-line__text { color: var(--accent); }
 .log-error .log-line__text { color: var(--danger); }
 .log-ok .log-line__text { color: var(--ok); }
+
+@media (max-width: 1180px) {
+  .sim {
+    display: block;
+    height: 100%;
+    overflow-y: auto;
+  }
+  .sim__main,
+  .sim__side {
+    height: auto;
+    overflow: visible;
+  }
+  .sim__side {
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
+}
 </style>

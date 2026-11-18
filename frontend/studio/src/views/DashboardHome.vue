@@ -23,7 +23,6 @@ const narrow = ref(window.innerWidth < 1100)
 const query = ref('')
 const selectedId = ref<string | null>(null)
 const newOpen = ref(false)
-const showExtent = ref(true)
 const roads = ref(false)
 const searchHit = ref<{ lon: number; lat: number; label: string } | null>(null)
 const viewInfo = ref({ zoom: 5, lon: 105, lat: 36 })
@@ -117,10 +116,6 @@ function fitAll() {
 
 function onCreated(project: Project) {
   selectedId.value = project.id
-}
-
-function toggleExtent() {
-  showExtent.value = !showExtent.value
 }
 
 function statusOf(p: Project) {
@@ -337,7 +332,6 @@ function logout() {
 
         <div class="caption">
           <span class="caption__kicker mono">SITE OVERVIEW</span>
-          <strong class="caption__title">项目分布 · 二维卫星底图</strong>
           <span class="caption__sub">Esri World Imagery｜高程：本地演示 / geoforge-service DEM</span>
         </div>
 
@@ -347,7 +341,6 @@ function logout() {
         </div>
 
         <div class="tools">
-          <button type="button" :class="{ 'is-on': showExtent }" @click="toggleExtent">范围框</button>
           <button type="button" :class="{ 'is-on': roads }" @click="roads = !roads">路网</button>
           <button type="button" @click="fitAll">适配全部</button>
           <button type="button" @click="drawerOpen = true">清单</button>
@@ -911,12 +904,6 @@ function logout() {
   font-size: 8px;
   letter-spacing: 0.2em;
   color: var(--amber);
-}
-.caption__title {
-  font-family: var(--font-ui);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
 }
 .caption__sub {
   font-size: 10px;

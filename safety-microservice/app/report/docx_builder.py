@@ -1,186 +1,360 @@
 """Word 报告生成器 —— python-docx
 
-按 SafetyReport.sections 的章节结构组装 Word 文档。
-封面 + 目录 + 8 章正文 + 附录，格式对齐公路安全评价行业惯例。
+版式对齐公路工程行业《安全性评价报告》惯例（参照真实案例）：
+- A4，左右边距 3.2cm，上下 2.5cm
+- 正文：宋体 + Times New Roman 小四（12pt），首行缩进 2 字符，固定行距 23pt
+- 章标题：黑体三号（15pt）居中；节标题：黑体 14pt 加粗；小节标题：黑体 12pt 加粗
+- 页眉：项目名称 + “安全性评价报告”，页脚：编制单位 + 第 N 页
+- 目录：Word 域，打开后可更新；目录页码用罗马数字，正文从 1 开始
+- 表格：三线/全框线，表题居中加粗，表内五号字
 """
 
 from __future__ import annotations
+
 import os
 import time
+
 from docx import Document
-from docx.shared import Pt, Cm, RGBColor
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.section import WD_SECTION
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING, WD_TAB_ALIGNMENT
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.shared import Cm, Pt, RGBColor
+
 from app.models import SafetyReport
 
+CN_NUM = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"]
 
-def _set_cn_font(run, font_name="宋体"):
-    run.font.name = font_name
+
+# —— 底层工具 ——
+
+def _set_font(run, cn="宋体", size=12, bold=False):
+    run.font.name = "Times New Roman"
+    run.font.size = Pt(size)
+    run.font.bold = bold
+    run.font.color.rgb = RGBColor(0, 0, 0)
     rpr = run._element.get_or_add_rPr()
-    rFonts = rpr.find(qn("w:rFonts"))
-    if rFonts is None:
-        from docx.oxml import OxmlElement
-        rFonts = OxmlElement("w:rFonts")
-        rpr.insert(0, rFonts)
-    rFonts.set(qn("w:eastAsia"), font_name)
+    rfonts = rpr.find(qn("w:rFonts"))
+    if rfonts is None:
+        rfonts = OxmlElement("w:rFonts")
+        rpr.insert(0, rfonts)
+    rfonts.set(qn("w:ascii"), "Times New Roman")
+    rfonts.set(qn("w:hAnsi"), "Times New Roman")
+    rfonts.set(qn("w:eastAsia"), cn)
 
 
-def build(safety_report: SafetyReport, output_dir: str = "./exports") -> str:
-    """生成 Word 文件，返回绝对路径。"""
+def _set_style_font(style, cn="宋体", size=12, bold=False):
+    style.font.name = "Times New Roman"
+    style.font.size = Pt(size)
+    style.font.bold = bold
+    style.font.color.rgb = RGBColor(0, 0, 0)
+    rpr = style.element.get_or_add_rPr()
+    rfonts = rpr.find(qn("w:rFonts"))
+    if rfonts is None:
+        rfonts = OxmlElement("w:rFonts")
+        rpr.insert(0, rfonts)
+    rfonts.set(qn("w:ascii"), "Times New Roman")
+    rfonts.set(qn("w:hAnsi"), "Times New Roman")
+    rfonts.set(qn("w:eastAsia"), cn)
+
+
+def _para_bottom_border(paragraph):
+    ppr = paragraph._p.get_or_add_pPr()
+    pbdr = OxmlElement("w:pBdr")
+    bottom = OxmlElement("w:bottom")
+    bottom.set(qn("w:val"), "single")
+    bottom.set(qn("w:sz"), "6")
+    bottom.set(qn("w:space"), "1")
+    bottom.set(qn("w:color"), "000000")
+    pbdr.append(bottom)
+    ppr.append(pbdr)
+
+
+def _add_field(paragraph, instr: str, placeholder: str = ""):
+    run = paragraph.add_run()
+    _set_font(run, size=10.5)
+    fld_begin = OxmlElement("w:fldChar")
+    fld_begin.set(qn("w:fldCharType"), "begin")
+    instr_el = OxmlElement("w:instrText")
+    instr_el.set(qn("xml:space"), "preserve")
+    instr_el.text = instr
+    fld_sep = OxmlElement("w:fldChar")
+    fld_sep.set(qn("w:fldCharType"), "separate")
+    text_el = OxmlElement("w:t")
+    text_el.text = placeholder
+    fld_end = OxmlElement("w:fldChar")
+    fld_end.set(qn("w:fldCharType"), "end")
+    run._r.append(fld_begin)
+    run._r.append(instr_el)
+    run._r.append(fld_sep)
+    run._r.append(text_el)
+    run._r.append(fld_end)
+
+
+def _set_page_number_format(section, fmt: str, start: int = 1):
+    sect_pr = section._sectPr
+    pg = sect_pr.find(qn("w:pgNumType"))
+    if pg is None:
+        pg = OxmlElement("w:pgNumType")
+        sect_pr.append(pg)
+    pg.set(qn("w:fmt"), fmt)
+    pg.set(qn("w:start"), str(start))
+
+
+def _enable_update_fields(doc):
+    settings = doc.settings.element
+    uf = settings.find(qn("w:updateFields"))
+    if uf is None:
+        uf = OxmlElement("w:updateFields")
+        settings.append(uf)
+    uf.set(qn("w:val"), "true")
+
+
+def _setup_section(section):
+    section.page_width = Cm(21)
+    section.page_height = Cm(29.7)
+    section.top_margin = Cm(2.5)
+    section.bottom_margin = Cm(2.5)
+    section.left_margin = Cm(3.2)
+    section.right_margin = Cm(3.2)
+    section.header_distance = Cm(1.5)
+    section.footer_distance = Cm(1.5)
+
+
+def _build_header(section, project_name: str):
+    section.header.is_linked_to_previous = False
+    p = section.header.paragraphs[0]
+    p.text = ""
+    p.paragraph_format.first_line_indent = Pt(0)
+    p.paragraph_format.space_after = Pt(0)
+    p.paragraph_format.tab_stops.add_tab_stop(Cm(14.6), WD_TAB_ALIGNMENT.RIGHT)
+    r1 = p.add_run(project_name)
+    _set_font(r1, size=9)
+    r2 = p.add_run("\t安全性评价报告")
+    _set_font(r2, size=9)
+    _para_bottom_border(p)
+
+
+def _build_footer(section, compiler: str):
+    section.footer.is_linked_to_previous = False
+    p = section.footer.paragraphs[0]
+    p.text = ""
+    p.paragraph_format.first_line_indent = Pt(0)
+    p.paragraph_format.tab_stops.add_tab_stop(Cm(14.6), WD_TAB_ALIGNMENT.RIGHT)
+    r = p.add_run(compiler)
+    _set_font(r, size=10.5)
+    label = p.add_run("\t第")
+    _set_font(label, size=10.5)
+    _add_field(p, "PAGE")
+    tail = p.add_run("页")
+    _set_font(tail, size=10.5)
+
+
+# —— 主流程 ——
+
+def build(report: SafetyReport, output_dir: str = "./exports") -> str:
     os.makedirs(output_dir, exist_ok=True)
-    filename = f"{safety_report.id}_report.docx"
-    path = os.path.abspath(os.path.join(output_dir, filename))
+    path = os.path.abspath(os.path.join(output_dir, f"{report.id}_report.docx"))
 
     doc = Document()
+    _enable_update_fields(doc)
 
-    # —— 默认样式 ——
-    style = doc.styles["Normal"]
-    style.font.size = Pt(11)
+    # 正文样式
+    normal = doc.styles["Normal"]
+    _set_style_font(normal, cn="宋体", size=12)
+    normal.paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
+    normal.paragraph_format.line_spacing = Pt(23)
+    normal.paragraph_format.space_before = Pt(0)
+    normal.paragraph_format.space_after = Pt(0)
+    normal.paragraph_format.first_line_indent = Pt(24)
 
-    # —— 封面 ——
-    for _ in range(4):
+    # 标题样式（供目录域识别）
+    for name, cn, size, align, before, after in [
+        ("Heading 1", "黑体", 15, WD_ALIGN_PARAGRAPH.CENTER, 12, 12),
+        ("Heading 2", "黑体", 14, WD_ALIGN_PARAGRAPH.LEFT, 12, 6),
+        ("Heading 3", "黑体", 12, WD_ALIGN_PARAGRAPH.LEFT, 6, 3),
+    ]:
+        st = doc.styles[name]
+        _set_style_font(st, cn=cn, size=size, bold=(size < 15))
+        st.paragraph_format.alignment = align
+        st.paragraph_format.space_before = Pt(before)
+        st.paragraph_format.space_after = Pt(after)
+        st.paragraph_format.first_line_indent = Pt(0)
+        st.paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
+        st.paragraph_format.line_spacing = Pt(size + 9)
+
+    project = report.project_name or report.name or "公路工程项目"
+    compiler = report.compiler or "GeoForge 安全评价中心"
+    date_str = time.strftime("%Y年%m月", time.localtime((report.generated_at or time.time() * 1000) / 1000))
+
+    # ============ 第 1 节：封面 ============
+    cover_section = doc.sections[0]
+    _setup_section(cover_section)
+    cover_section.header.is_linked_to_previous = False
+    cover_section.footer.is_linked_to_previous = False
+
+    for _ in range(5):
         doc.add_paragraph()
-    title = doc.add_paragraph()
-    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = title.add_run("公路安全性评价报告")
-    run.font.size = Pt(28)
-    run.font.bold = True
-    run.font.color.rgb = RGBColor(0x1A, 0x5F, 0xA3)
-    _set_cn_font(run, "黑体")
+
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.first_line_indent = Pt(0)
+    r = p.add_run(project)
+    _set_font(r, cn="黑体", size=22, bold=True)
 
     doc.add_paragraph()
-    sub = doc.add_paragraph()
-    sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = sub.add_run(f"项目: {safety_report.name}")
-    run.font.size = Pt(14)
-    _set_cn_font(run, "宋体")
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.first_line_indent = Pt(0)
+    r = p.add_run(f"{report.phase or '初步设计阶段'}")
+    _set_font(r, cn="黑体", size=18, bold=True)
 
-    doc.add_paragraph()
-    grade = safety_report.road_grade
-    summary_lines = [
-        f"公路等级: {grade}",
-        f"综合得分: {safety_report.total_score} / 100",
-        f"安全等级: {safety_report.level}",
-        f"评价依据: {safety_report.spec_version}",
-        f"报告编号: GF-SR-{safety_report.id}",
-        f"生成日期: {time.strftime('%Y-%m-%d', time.localtime())}",
-    ]
-    for line in summary_lines:
-        p = doc.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        run = p.add_run(line)
-        run.font.size = Pt(12)
-        _set_cn_font(run)
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.first_line_indent = Pt(0)
+    p.paragraph_format.space_before = Pt(6)
+    r = p.add_run("安全性评价报告")
+    _set_font(r, cn="黑体", size=36, bold=True)
 
-    doc.add_page_break()
+    for _ in range(8):
+        doc.add_paragraph()
 
-    # —— 目录（Word 域，需要在 Word 中按 F9 更新）——
-    toc_title = doc.add_paragraph()
-    toc_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = toc_title.add_run("目  录")
-    run.font.size = Pt(18)
-    run.font.bold = True
-    _set_cn_font(run, "黑体")
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.first_line_indent = Pt(0)
+    r = p.add_run(compiler)
+    _set_font(r, cn="黑体", size=16)
 
-    doc.add_paragraph('{ TOC \\o "1-3" \\h \\z \\u }')
-    doc.add_paragraph()
-    doc.add_page_break()
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.first_line_indent = Pt(0)
+    r = p.add_run(date_str)
+    _set_font(r, size=14)
 
-    # —— 正文章节 ——
-    for section in safety_report.sections:
-        h = doc.add_heading(f"{section.section_no}. {section.title}", level=1)
-        for run in h.runs:
-            _set_cn_font(run, "黑体")
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.first_line_indent = Pt(0)
+    r = p.add_run(f"报告编号：{report.id}")
+    _set_font(r, size=10.5)
 
-        # body 是 Markdown 文本，简单转换：## → 二级标题，- → 列表
-        lines = section.body.split("\n")
-        for line in lines:
+    # ============ 第 2 节：目录 ============
+    toc_section = doc.add_section(WD_SECTION.NEW_PAGE)
+    _setup_section(toc_section)
+    _build_header(toc_section, project)
+    _build_footer(toc_section, compiler)
+    _set_page_number_format(toc_section, "upperRoman", 1)
+
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.first_line_indent = Pt(0)
+    p.paragraph_format.space_after = Pt(18)
+    r = p.add_run("目    录")
+    _set_font(r, cn="黑体", size=16, bold=True)
+
+    toc_p = doc.add_paragraph()
+    toc_p.paragraph_format.first_line_indent = Pt(0)
+    _add_field(toc_p, 'TOC \\o "1-3" \\h \\z \\u', "（打开文档后按 Ctrl+A 再按 F9 更新目录）")
+
+    # ============ 第 3 节：正文 ============
+    body_section = doc.add_section(WD_SECTION.NEW_PAGE)
+    _setup_section(body_section)
+    _build_header(body_section, project)
+    _build_footer(body_section, compiler)
+    _set_page_number_format(body_section, "decimal", 1)
+
+    first_chapter = True
+    for sec in report.sections:
+        # 章标题
+        if sec.level == 1:
+            if sec.section_no:
+                ch = int(sec.section_no.split(".")[0])
+                title = f"第{CN_NUM[ch] if ch < len(CN_NUM) else ch}章  {sec.title}"
+            else:
+                title = sec.title
+            h = doc.add_paragraph(style="Heading 1")
+            if not first_chapter:
+                h.paragraph_format.page_break_before = True
+            first_chapter = False
+            r = h.add_run(title)
+            _set_font(r, cn="黑体", size=15)
+        elif sec.level == 2:
+            h = doc.add_paragraph(style="Heading 2")
+            r = h.add_run(f"{sec.section_no}  {sec.title}")
+            _set_font(r, cn="黑体", size=14, bold=True)
+        else:
+            h = doc.add_paragraph(style="Heading 3")
+            r = h.add_run(f"{sec.section_no}  {sec.title}")
+            _set_font(r, cn="黑体", size=12, bold=True)
+
+        # 正文段落
+        for line in (sec.body or "").split("\n"):
             line = line.strip()
             if not line:
-                doc.add_paragraph()
                 continue
-            if line.startswith("### "):
-                h2 = doc.add_heading(line[4:], level=2)
-                for run in h2.runs:
-                    _set_cn_font(run, "黑体")
-            elif line.startswith("## "):
-                h3 = doc.add_heading(line[3:], level=2)
-                for run in h3.runs:
-                    _set_cn_font(run, "黑体")
-            elif line.startswith("- "):
-                p = doc.add_paragraph(line[2:], style="List Bullet")
-                for run in p.runs:
-                    _set_cn_font(run)
-            elif line.startswith("! "):
-                # 风险点标记
-                p = doc.add_paragraph(line[2:])
-                for run in p.runs:
-                    run.font.color.rgb = RGBColor(0xC0, 0x00, 0x00)
-                    run.font.bold = True
-                    _set_cn_font(run)
-            else:
-                p = doc.add_paragraph(line)
-                for run in p.runs:
-                    _set_cn_font(run)
+            p = doc.add_paragraph()
+            r = p.add_run(line)
+            _set_font(r, size=12)
 
-    # —— 风险点汇总（嵌在第 7 章之后）——
-    if safety_report.hazards:
-        doc.add_page_break()
-        h = doc.add_heading("风险点汇总（整改优先级）", level=1)
-        for run in h.runs:
-            _set_cn_font(run, "黑体")
-
-        severity_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-        sorted_hazards = sorted(safety_report.hazards, key=lambda h: severity_order.get(h.severity, 4))
-        for hz in sorted_hazards:
-            label = {"critical": "⚠ 极危", "high": "◆ 高危", "medium": "● 中危", "low": "△ 低危"}.get(hz.severity, "?")
-            p = doc.add_paragraph(f"{label} {hz.title}")
-            for run in p.runs:
-                run.font.bold = True
-                _set_cn_font(run)
-            if hz.location and hz.location.get("chainageStart"):
-                p = doc.add_paragraph(f"  位置: {hz.location.get('chainageStart')} ~ {hz.location.get('chainageEnd')}", style="List Bullet")
-                for run in p.runs:
-                    _set_cn_font(run)
-            if hz.suggestion:
-                p = doc.add_paragraph(f"  建议: {hz.suggestion}", style="List Bullet")
-                for run in p.runs:
-                    _set_cn_font(run)
-
-    # —— 审计链 ——
-    if safety_report.audit_chain:
-        doc.add_page_break()
-        h = doc.add_heading("审计追溯", level=1)
-        for run in h.runs:
-            _set_cn_font(run, "黑体")
-        for entry in safety_report.audit_chain:
-            ts = time.strftime('%Y-%m-%d %H:%M', time.localtime(entry.ts / 1000))
-            action_label = {"create": "创建", "edit": "编辑", "submit": "提交审批",
-                            "approve": "审批通过", "reject": "驳回", "force_review": "强制重评",
-                            "export": "导出"}.get(entry.action, entry.action)
-            line = f"[{ts}] {entry.actor} · {action_label}"
-            if entry.comment:
-                line += f" — {entry.comment}"
-            p = doc.add_paragraph(line)
-            for run in p.runs:
-                _set_cn_font(run)
-
-    # —— 签章（draft 时水印）——
-    if safety_report.status == "draft":
-        p = doc.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        run = p.add_run("\n（未审批 · 仅供内部参考）")
-        run.font.size = Pt(14)
-        run.font.color.rgb = RGBColor(0xFF, 0x80, 0x00)
-        run.font.bold = True
-        _set_cn_font(run, "黑体")
-    elif safety_report.status == "approved":
-        p = doc.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        run = p.add_run("\n（电子签章占位 —— 已审批通过）")
-        run.font.size = Pt(14)
-        run.font.color.rgb = RGBColor(0x00, 0x80, 0x00)
-        _set_cn_font(run, "黑体")
+        # 表格
+        for tbl in sec.tables:
+            _add_table(doc, tbl)
 
     doc.save(path)
     return path
+
+
+def _add_table(doc, tbl):
+    """插入表题 + 表格（全框线、五号字、表头加粗、跨页重复表头）"""
+    if tbl.caption:
+        cap = doc.add_paragraph()
+        cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        cap.paragraph_format.first_line_indent = Pt(0)
+        cap.paragraph_format.space_before = Pt(6)
+        cap.paragraph_format.space_after = Pt(3)
+        cap.paragraph_format.keep_with_next = True
+        r = cap.add_run(tbl.caption)
+        _set_font(r, size=10.5, bold=True)
+
+    n_cols = len(tbl.headers) or (len(tbl.rows[0]) if tbl.rows else 1)
+    table = doc.add_table(rows=1, cols=n_cols)
+    table.style = "Table Grid"
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.autofit = True
+
+    hdr = table.rows[0]
+    tr_pr = hdr._tr.get_or_add_trPr()
+    tbl_header = OxmlElement("w:tblHeader")
+    tbl_header.set(qn("w:val"), "true")
+    tr_pr.append(tbl_header)
+
+    for i, text in enumerate(tbl.headers[:n_cols]):
+        cell = hdr.cells[i]
+        cell.text = ""
+        p = cell.paragraphs[0]
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.paragraph_format.first_line_indent = Pt(0)
+        p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
+        r = p.add_run(str(text))
+        _set_font(r, size=10.5, bold=True)
+
+    for row in tbl.rows:
+        cells = table.add_row().cells
+        for i in range(n_cols):
+            text = str(row[i]) if i < len(row) else ""
+            cell = cells[i]
+            p = cell.paragraphs[0]
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER if i == 0 or len(text) < 12 else WD_ALIGN_PARAGRAPH.LEFT
+            p.paragraph_format.first_line_indent = Pt(0)
+            p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
+            r = p.add_run(text)
+            _set_font(r, size=10.5)
+
+    if tbl.widths_cm:
+        for i, w in enumerate(tbl.widths_cm[:n_cols]):
+            for row in table.rows:
+                row.cells[i].width = Cm(w)
+
+    spacer = doc.add_paragraph()
+    spacer.paragraph_format.first_line_indent = Pt(0)
+    spacer.paragraph_format.space_after = Pt(0)

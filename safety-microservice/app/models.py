@@ -99,12 +99,22 @@ class AuditEntry(BaseModel):
     comment: Optional[str] = None
 
 
+class ReportTable(BaseModel):
+    """报告中的表格（如核查一览表、主要问题及建议措施表）"""
+    caption: str = ""                     # 表题，如 "表6.1.2-1 圆曲线半径核查表"
+    headers: list[str] = Field(default_factory=list)
+    rows: list[list[str]] = Field(default_factory=list)
+    widths_cm: Optional[list[float]] = None
+
+
 class ReportSection(BaseModel):
-    section_no: str = ""
+    section_no: str = ""                  # 1 / 1.1 / 1.3.1；附件等不编号章节留空
     title: str = ""
-    body: str = ""
+    body: str = ""                        # 纯文本段落，段落之间用 \n 分隔
     auto_generated: bool = True
     source_rule_ids: list[str] = Field(default_factory=list)
+    level: int = 1                        # 1=章 2=节 3=小节
+    tables: list[ReportTable] = Field(default_factory=list)
 
 
 # —— 完整安全报告 ——
@@ -115,6 +125,9 @@ class SafetyReport(BaseModel):
     # 基础
     id: str = ""
     project_id: str = Field(alias="projectId", default="")
+    project_name: str = Field(alias="projectName", default="")
+    phase: str = "初步设计阶段"
+    compiler: str = "GeoForge 安全评价中心"
     name: str = ""
     run_id: Optional[str] = Field(alias="runId", default=None)
     drawing_ids: list[str] = Field(alias="drawingIds", default_factory=list)
@@ -147,13 +160,44 @@ class SafetyReport(BaseModel):
 
 # —— API 请求/响应 ——
 
+class SimulationMetrics(BaseModel):
+    """驾驶仿真模块回传的动态运行指标（对应 EvaluationContext 的仿真字段）"""
+    model_config = ConfigDict(populate_by_name=True)
+
+    avg_speed_kmh: Optional[float] = Field(alias="avgSpeedKmh", default=None)
+    max_speed_kmh: Optional[float] = Field(alias="maxSpeedKmh", default=None)
+    over_speed_ratio: Optional[float] = Field(alias="overSpeedRatio", default=None)
+    min_ttc_sec: Optional[float] = Field(alias="minTtcSec", default=None)
+    headway_sec: Optional[float] = Field(alias="headwaySec", default=None)
+    lane_deviation_cm: Optional[float] = Field(alias="laneDeviationCm", default=None)
+    lon_accel_ms2: Optional[float] = Field(alias="lonAccelMs2", default=None)
+    takeover_count: Optional[int] = Field(alias="takeoverCount", default=None)
+    collision: Optional[bool] = None
+    weather: Optional[str] = None
+    traffic: Optional[str] = None
+
+
 class GenerateReportRequest(BaseModel):
-    project_id: str = ""
-    run_id: Optional[str] = None
-    drawing_ids: list[str] = Field(default_factory=list)
-    road_grade: Optional[RoadGrade] = None
-    design_speed_kmh: Optional[int] = None
+    model_config = ConfigDict(populate_by_name=True)
+
+    project_id: str = Field(alias="projectId", default="")
+    project_name: str = Field(alias="projectName", default="")
+    phase: str = "初步设计阶段"
+    compiler: str = "GeoForge 安全评价中心"
+    run_id: Optional[str] = Field(alias="runId", default=None)
+    drawing_ids: list[str] = Field(alias="drawingIds", default_factory=list)
+    road_grade: Optional[RoadGrade] = Field(alias="roadGrade", default=None)
+    design_speed_kmh: Optional[int] = Field(alias="designSpeedKmh", default=None)
     name: Optional[str] = None
+    simulation: Optional[SimulationMetrics] = None
+    # 图纸解析得到的线形参数（由 C++ 后端或前端上传）
+    curve_radius_m: Optional[float] = Field(alias="curveRadiusM", default=None)
+    max_grade_pct: Optional[float] = Field(alias="maxGradePct", default=None)
+    vertical_curve_radius_m: Optional[float] = Field(alias="verticalCurveRadiusM", default=None)
+    cross_slope_pct: Optional[float] = Field(alias="crossSlopePct", default=None)
+    sight_distance_m: Optional[float] = Field(alias="sightDistanceM", default=None)
+    lane_width_m: Optional[float] = Field(alias="laneWidthM", default=None)
+    lane_count: Optional[int] = Field(alias="laneCount", default=None)
 
 
 class UpdateReportRequest(BaseModel):
