@@ -171,14 +171,14 @@ bool decodeIndices(Reader& r, std::size_t indexCount, std::vector<std::uint32_t>
     return true;
 }
 
-bool decodeEdgeIndices(Reader& r, std::vector<std::uint16_t>& out)
+bool decodeEdgeIndices(Reader& r, std::vector<std::uint32_t>& out)
 {
-    std::uint16_t count = 0;
-    if (!r.u16(count)) return false;
-    if (r.remaining() < static_cast<std::size_t>(count) * 2u) return false;
+    std::uint32_t count = 0;
+    if (!r.u32(count)) return false;
+    if (r.remaining() < static_cast<std::size_t>(count) * 4u) return false;
     out.resize(count);
-    for (std::uint16_t i = 0; i < count; ++i) {
-        if (!r.u16(out[i])) return false;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (!r.u32(out[i])) return false;
     }
     return true;
 }
@@ -209,17 +209,16 @@ void encodeIndices(Writer& w, const std::vector<std::uint32_t>& indices)
     }
 }
 
-void encodeEdgeIndices(Writer& w, const std::vector<std::uint16_t>& edge)
+void encodeEdgeIndices(Writer& w, const std::vector<std::uint32_t>& edge)
 {
     w.u32(static_cast<std::uint32_t>(edge.size()));
-    for (std::uint16_t index : edge) w.u16(index);
+    for (std::uint32_t index : edge) w.u32(index);
 }
 
-template <typename IdxT>
-bool allIndicesValid(const std::vector<IdxT>& indices, std::size_t vertexCount)
+bool allIndicesValid(const std::vector<std::uint32_t>& indices, std::size_t vertexCount)
 {
-    for (IdxT index : indices) {
-        if (static_cast<std::size_t>(index) >= vertexCount) return false;
+    for (std::uint32_t index : indices) {
+        if (index >= vertexCount) return false;
     }
     return true;
 }
@@ -287,48 +286,20 @@ bool decode(const std::uint8_t* data, std::size_t size, Tile& out, std::string& 
         }
     }
 
-    // Edge indices：u32 count + u16 元素（vertexCount <= 65536 时），与 Cesium 解码一致。
-    auto tryDecodeEdge = [&](std::vector<std::uint16_t>& out) -> bool {
-        const auto savedPos = r.pos;
-        std::uint32_t count = 0;
-        if (!r.u32(count)) { r.pos = savedPos; return false; }
-        if (count > vertexCount || count > 4096) { r.pos = savedPos; return false; }
-        if (r.remaining() < static_cast<std::size_t>(count) * 2u) {
-            r.pos = savedPos; return false;
-        }
-        out.resize(count);
-        for (std::uint16_t i = 0; i < count; ++i) {
-            if (!r.u16(out[i]) || out[i] >= vertexCount) {
-                r.pos = savedPos; return false;
-            }
-        }
-        return true;
-    };
+    if (!decodeEdgeIndices(r, tile.westIndices) || !decodeEdgeIndices(r, tile.southIndices) ||
+        !decodeEdgeIndices(r, tile.eastIndices) || !decodeEdgeIndices(r, tile.northIndices)) {
+        err = "qmesh: truncated edge indices";
+        return false;
+    }
 
-    tryDecodeEdge(tile.westIndices);
-    tryDecodeEdge(tile.southIndices);
-    tryDecodeEdge(tile.eastIndices);
-    tryDecodeEdge(tile.northIndices);
-
-    // 扩展段：尽量读，读不动就 break
+    // 扩展段：u8 extensionId + u32 length + length 字节，跳过。
     while (r.remaining() > 0) {
-        if (r.remaining() < 5) break;
         std::uint8_t extensionId = 0;
         std::uint32_t length = 0;
-        const auto savedPos = r.pos;
-        if (!r.u8(extensionId) || !r.u32(length)) break;
-        if (length > r.remaining() || length > 16u * 1024u * 1024u) {
-            r.pos = savedPos;
-            break;
+        if (!r.u8(extensionId) || !r.u32(length) || !r.skip(length)) {
+            err = "qmesh: truncated extension";
+            return false;
         }
-        Extension ext;
-        ext.extensionId = extensionId;
-        ext.data.resize(length);
-        if (length > 0) {
-            std::memcpy(ext.data.data(), r.data + r.pos, length);
-            r.pos += length;
-        }
-        tile.extensions.push_back(std::move(ext));
     }
 
     out = std::move(tile);
@@ -393,13 +364,6 @@ bool encode(const Tile& tile, std::vector<std::uint8_t>& out, std::string& err)
     encodeEdgeIndices(w, tile.southIndices);
     encodeEdgeIndices(w, tile.eastIndices);
     encodeEdgeIndices(w, tile.northIndices);
-
-    // Extensions: u8 extensionId + u32 length + length bytes
-    for (const auto& ext : tile.extensions) {
-        w.u8(ext.extensionId);
-        w.u32(static_cast<std::uint32_t>(ext.data.size()));
-        for (auto byte : ext.data) w.u8(byte);
-    }
 
     return true;
 }

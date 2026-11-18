@@ -1,7 +1,6 @@
 // geoforge_tin public types: indices, flags, options and statistics.
 #pragma once
 
-#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -74,14 +73,6 @@ struct CdtOptions : TriangulateOptions {
     bool clipOutsideOuterLoop = true;
     // true: return an empty mesh as soon as any constraint segment fails to recover.
     bool stopOnFirstFailure = false;
-    // Quality optimization (run after constraint recovery): iterative edge flip + edge split.
-    bool enableQualityOptimize = false;
-    double minAngleDeg = 15.0;
-    double maxEdgeMeters = 0.0; // 0 = no cap
-    std::uint32_t maxOptimizePasses = 10;
-    std::uint32_t maxSplitPoints = 100000;
-    // External cancellation flag; when set to true, long-running stages exit early.
-    const std::atomic<bool>* cancelFlag = nullptr;
 };
 
 struct ConstraintReport {

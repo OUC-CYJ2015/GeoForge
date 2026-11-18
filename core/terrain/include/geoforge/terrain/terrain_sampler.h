@@ -1,13 +1,11 @@
 // Quantized-mesh vertex dequantization: turn a decoded Tile back into geodetic points.
 #pragma once
 
-#include "geoforge/core/thread_pool.h"
 #include "geoforge/qmesh/types.h"
 #include "geoforge/tin/types.h"
 
 #include <cstdint>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace geoforge::terrain {
@@ -33,13 +31,5 @@ struct SamplerOptions {
 std::vector<tin::Point> sampleTileVertices(const qmesh::Tile& tile,
                                            const TileBounds& bounds,
                                            const SamplerOptions& opts = {});
-
-// Parallel batch dequantization.
-// Each entry in `tiles` is a (tile, bounds) pair — dispatched to `pool` workers.
-// Results are returned in the same order as `tiles`.
-std::vector<std::vector<tin::Point>> sampleTilesParallel(
-    core::ThreadPool& pool,
-    const std::vector<std::pair<qmesh::Tile, TileBounds>>& tiles,
-    const SamplerOptions& opts = {});
 
 }  // namespace geoforge::terrain

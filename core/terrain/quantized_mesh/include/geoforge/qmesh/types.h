@@ -22,22 +22,16 @@ struct Header {
     double horizonOcclusionPointZ = 0.0;
 };
 
-struct Extension {
-    std::uint8_t extensionId;
-    std::vector<std::uint8_t> data;
-};
-
 struct Tile {
     Header header;
     std::vector<std::uint16_t> u;  // quantized coordinates, 0..32767
     std::vector<std::uint16_t> v;
     std::vector<std::uint16_t> h;
     std::vector<std::uint32_t> indices;  // triangle indices, in groups of 3
-    std::vector<std::uint16_t> westIndices;   // quantized-mesh 1.0: u16 count + u16 elements
-    std::vector<std::uint16_t> southIndices;
-    std::vector<std::uint16_t> eastIndices;
-    std::vector<std::uint16_t> northIndices;
-    std::vector<Extension> extensions;
+    std::vector<std::uint32_t> westIndices;
+    std::vector<std::uint32_t> southIndices;
+    std::vector<std::uint32_t> eastIndices;
+    std::vector<std::uint32_t> northIndices;
 };
 
 }  // namespace geoforge::qmesh

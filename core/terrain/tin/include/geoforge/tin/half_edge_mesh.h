@@ -76,12 +76,6 @@ public:
     // Returns the new vertex index, or kInvalidIndex on invalid input.
     std::uint32_t splitEdge(std::uint32_t halfEdge, double t, std::uint32_t vertexFlags = 0);
 
-    // Collapses an interior edge into its midpoint. Both adjacent faces and the edge itself are removed; the
-    // two endpoints are merged into a new vertex placed at (a+b)/2, and all incident edges of a and b are
-    // re-routed to the new vertex. Returns the new midpoint vertex, or kInvalidIndex when the edge is
-    // constrained / boundary / non-manifold / not interior (does not have two live adjacent faces).
-    std::uint32_t collapseEdge(std::uint32_t halfEdge);
-
     // Tombstones live vertices that have no outgoing half-edge (e.g. points clipped away); returns the count.
     std::uint32_t pruneIsolatedVertices();
 
