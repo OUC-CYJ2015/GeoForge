@@ -176,7 +176,27 @@ function logout() {
           <i />{{ store.serviceOnline ? 'SERVICE' : 'DEMO' }}
         </span>
 
-        <div class="user-entry">
+        <button
+          v-if="auth.isPlatformAdmin"
+          class="btn btn--ghost btn--sm admin-entry"
+          type="button"
+          @click="router.push({ name: 'admin-projects' })"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2 4 5v7c0 5 3.5 8 8 10 4.5-2 8-5 8-10V5z" />
+            <path d="M9 12l2 2 4-4" />
+          </svg>
+          系统运维
+        </button>
+
+        <div
+          class="user-entry"
+          role="button"
+          tabindex="0"
+          title="个人信息设置"
+          @click="router.push({ name: 'profile' })"
+          @keydown.enter="router.push({ name: 'profile' })"
+        >
           <span class="user-entry__avatar">{{ auth.currentUser.avatar }}</span>
           <div class="user-entry__text">
             <span class="user-entry__name">{{ auth.currentUser.name }}</span>
@@ -187,19 +207,49 @@ function logout() {
               {{ ROLE_META[auth.currentUser.primaryRole].label }}
             </span>
           </div>
-          <button class="btn btn--sm btn--ghost user-entry__logout" @click="logout">退出</button>
+          <button
+            class="user-entry__logout"
+            type="button"
+            title="退出登录"
+            aria-label="退出登录"
+            @click.stop="logout"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15 4h4v16h-4" />
+              <path d="M10 8l-4 4 4 4" />
+              <path d="M6 12h9" />
+            </svg>
+          </button>
         </div>
 
-        <button class="btn btn--ghost btn--sm" type="button" @click="drawerOpen = !drawerOpen">
-          {{ drawerOpen ? '收起清单' : '项目清单' }}
-        </button>
         <button class="btn btn--primary" type="button" @click="newOpen = true">＋ 新建项目</button>
       </div>
     </header>
 
     <div class="body">
-      <button v-show="!drawerOpen" class="drawer-handle" type="button" @click="drawerOpen = true">
-        <span class="drawer-handle__label">项目</span>
+      <button
+        v-show="!narrow || !drawerOpen"
+        class="drawer-handle"
+        :class="{ 'is-open': drawerOpen }"
+        type="button"
+        :title="drawerOpen ? '收起项目清单' : '展开项目清单'"
+        :aria-label="drawerOpen ? '收起项目清单' : '展开项目清单'"
+        @click="drawerOpen = !drawerOpen"
+      >
+        <svg
+          class="drawer-handle__icon"
+          :class="{ 'is-open': drawerOpen }"
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M9 6l6 6-6 6" />
+        </svg>
         <span class="drawer-handle__count mono">{{ projects.length }}</span>
       </button>
 
@@ -460,6 +510,17 @@ function logout() {
   gap: 10px;
   flex: none;
 }
+.admin-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--amber) !important;
+  border-color: rgba(242, 163, 60, 0.4) !important;
+}
+.admin-entry:hover {
+  border-color: var(--amber) !important;
+  background: rgba(242, 163, 60, 0.1) !important;
+}
 .service {
   display: inline-flex;
   align-items: center;
@@ -493,6 +554,7 @@ function logout() {
   border-radius: 20px;
   background: rgba(255, 255, 255, 0.02);
   transition: border-color 0.16s;
+  cursor: pointer;
 }
 .user-entry:hover {
   border-color: rgba(242, 163, 60, 0.35);
@@ -522,8 +584,19 @@ function logout() {
   letter-spacing: 0.08em;
 }
 .user-entry__logout {
-  font-size: 10px;
-  padding: 4px 10px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  color: var(--dash-mute);
+  transition: color 0.16s, border-color 0.16s, background 0.16s;
+}
+.user-entry__logout:hover {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.4);
+  background: rgba(248, 113, 113, 0.1);
 }
 
 /* 主体 */
@@ -557,16 +630,22 @@ function logout() {
   border-left: none;
   color: var(--dash-dim);
   backdrop-filter: blur(8px);
+  transition: left 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), color 0.16s, border-color 0.16s;
+}
+.drawer-handle.is-open {
+  left: 344px;
+  border-left: 1px solid var(--dash-line);
+  border-right: none;
 }
 .drawer-handle:hover {
   color: var(--amber);
   border-color: rgba(242, 163, 60, 0.4);
 }
-.drawer-handle__label {
-  writing-mode: vertical-rl;
-  font-size: 10px;
-  letter-spacing: 0.24em;
-  color: var(--dash-dim);
+.drawer-handle__icon {
+  transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.drawer-handle__icon.is-open {
+  transform: rotate(180deg);
 }
 .drawer-handle__count {
   font-size: 10px;

@@ -6,7 +6,7 @@ import {
   getSunLightColor,
   type PrecomputedTextures,
 } from '@takram/three-atmosphere'
-import { CloudsEffect } from '@takram/three-clouds'
+import { CloudsEffect, type CloudLayerLike } from '@takram/three-clouds'
 import { DataTextureLoader, parseUint8Array, STBNLoader } from '@takram/three-geospatial'
 import type { WorldFrame } from './weather'
 
@@ -23,6 +23,18 @@ import type { WorldFrame } from './weather'
  */
 
 const ASSETS = '/takram'
+
+/**
+ * 云层海拔（米，相对椭球面）。
+ * takram 默认低云底只有 750 m，在本场景的高空机位下几乎与地形齐平；
+ * 抬高后积云成为地形上方独立的一层，近处不再贴地。
+ */
+const CLOUD_LAYERS: CloudLayerLike[] = [
+  { channel: 'r', altitude: 3500, height: 800, shadow: true },
+  { channel: 'g', altitude: 4300, height: 1200, shadow: true },
+  { channel: 'b', altitude: 7500, height: 500 },
+  { channel: 'a' },
+]
 
 const QUALITY_SCALE = { low: 0.55, medium: 0.75, high: 0.9 } as const
 export type SkyQuality = keyof typeof QUALITY_SCALE
@@ -57,9 +69,11 @@ class SkyPass {
       skyLight: false,
     })
     this.clouds.worldToECEFMatrix.copy(frame.worldToECEF)
+    this.clouds.cloudLayers.set(CLOUD_LAYERS)
     this.atmosphere.worldToECEFMatrix.copy(frame.worldToECEF)
+    // 云不再压进天空背景：背景只保留大气，云单独作为前景合成，
+    // 这样俯视时云可以盖住地形（天空板本身在地形之前绘制，无法遮挡地形）。
     this.clouds.events.addEventListener('change', () => {
-      this.atmosphere.overlay = this.clouds.atmosphereOverlay
       this.atmosphere.shadowLength = this.clouds.atmosphereShadowLength
     })
     this.input = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType })
@@ -141,6 +155,8 @@ export class WorldSky {
 
   private readonly view: SkyPass
   private readonly frame: WorldFrame
+  private readonly overlayScene = new THREE.Scene()
+  private readonly overlayMaterial: THREE.ShaderMaterial
   private readonly assets = new Set<THREE.Texture>()
   private readonly sun = new THREE.Vector3()
   private readonly moon = new THREE.Vector3()
@@ -151,7 +167,7 @@ export class WorldSky {
   private loaded = false
   private disposed = false
   private dirty = true
-  private coverage = 0.4
+  private coverage = 0
   private daylight = 0.8
   private lastTime = -1
   private settleFrames = 24
@@ -192,6 +208,40 @@ export class WorldSky {
     this.mesh.frustumCulled = false
     this.mesh.renderOrder = -100
     this.mesh.name = '世界大气背景'
+
+    // 云前景：主场景之后叠一层云缓冲，按云的覆盖率遮蔽地形
+    this.overlayMaterial = new THREE.ShaderMaterial({
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      toneMapped: true,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      uniforms: {
+        uClouds: { value: null },
+        uExposure: { value: this.exposure },
+      },
+      vertexShader: backgroundVertex,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uClouds;
+        uniform float uExposure;
+        varying vec2 vSkyUV;
+        void main() {
+          // 云缓冲是线性 HDR，且颜色已按覆盖率预乘
+          vec4 clouds = texture2D(uClouds, vSkyUV);
+          gl_FragColor = vec4(clouds.rgb * uExposure, clouds.a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    })
+    const overlay = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.overlayMaterial)
+    overlay.frustumCulled = false
+    overlay.name = '体积云前景'
+    this.overlayScene.add(overlay)
+
     this.configure('medium')
     this.ready = this.loadAssets()
   }
@@ -285,6 +335,8 @@ export class WorldSky {
     this.daylight = daylight
     this.haze = haze
     this.view.clouds.haze = haze
+    // 云量为 0 时直接跳过体积云渲染，而不只是把密度调成 0
+    this.view.clouds.skipRendering = coverage <= 0.001
     this.mesh.material.uniforms.uDaylight.value = daylight
     this.mesh.material.uniforms.uExposure.value = this.exposure
   }
@@ -326,11 +378,32 @@ export class WorldSky {
     }
   }
 
+  /** 主场景渲染完成后调用：把体积云叠到画面（含地形）之上 */
+  composite() {
+    if (!this.loaded || this.disposed || this.coverage <= 0.001) return
+    this.overlayMaterial.uniforms.uClouds.value = this.view.clouds.cloudsPass.outputBuffer
+    this.overlayMaterial.uniforms.uExposure.value = this.exposure
+
+    const renderer = this.renderer
+    const autoClear = renderer.autoClear
+    renderer.autoClear = false
+    try {
+      renderer.render(this.overlayScene, this.camera)
+    } finally {
+      renderer.autoClear = autoClear
+    }
+  }
+
   dispose() {
     this.disposed = true
     this.view.dispose()
     this.mesh.geometry.dispose()
     this.mesh.material.dispose()
+    this.overlayScene.children.forEach((child) => {
+      const mesh = child as THREE.Mesh
+      mesh.geometry?.dispose()
+    })
+    this.overlayMaterial.dispose()
     this.assets.forEach((texture) => texture.dispose())
     this.assets.clear()
   }

@@ -33,6 +33,13 @@ export interface SceneCallbacks {
   onInteract?: () => void
 }
 
+export type CameraPreset = 'overview' | 'drone' | 'human' | 'top'
+
+interface CameraPose {
+  position: THREE.Vector3
+  target: THREE.Vector3
+}
+
 export interface TerrainSceneOptions {
   center: [number, number]
   extent: Extent
@@ -89,10 +96,11 @@ export class TerrainScene {
   private maxDim = 1000
   private terrainWidth = 1000
   private terrainHeight = 1000
+  private flight: { from: CameraPose; to: CameraPose; elapsed: number; duration: number } | null = null
 
   animateTime = false
   timeSpeed = 0.35
-  cloudCoverage = 0.24
+  cloudCoverage = 0
   haze = true
   exaggeration = 1.15
   wireframe = false
@@ -133,11 +141,12 @@ export class TerrainScene {
     this.controls.dampingFactor = 0.075
     this.controls.minDistance = 120
     this.controls.maxDistance = 160000
-    this.controls.maxPolarAngle = Math.PI * 0.495
+    this.controls.maxPolarAngle = Math.PI * 0.5
     this.controls.autoRotateSpeed = 0.28
     this.controls.autoRotate = true
     this.controls.target.set(0, 0, 0)
     this.controls.addEventListener('start', () => {
+      this.flight = null
       this.controls.autoRotate = false
       this.callbacks.onInteract?.()
     })
@@ -561,12 +570,71 @@ export class TerrainScene {
     this.controls.autoRotate = on
   }
 
+  /** 复位到进入场景时的默认机位（低空无人机视角） */
   resetCamera() {
-    const d = this.maxDim * 1.15
-    // 低机位：贴近地形斜视，云层在上方而不是铺满画面
-    this.camera.position.set(d * 0.03, d * 0.34, d * 0.98)
-    this.controls.target.set(0, 0, 0)
-    this.controls.update()
+    this.setCameraPreset('drone', false)
+  }
+
+  /** 切换预设机位；animate 为 false 时立即跳转（首次进入场景） */
+  setCameraPreset(preset: CameraPreset, animate = true) {
+    const pose = this.cameraPose(preset)
+    if (!animate) {
+      this.flight = null
+      this.camera.position.copy(pose.position)
+      this.controls.target.copy(pose.target)
+      this.controls.update()
+      return
+    }
+    this.flight = {
+      from: { position: this.camera.position.clone(), target: this.controls.target.clone() },
+      to: pose,
+      elapsed: 0,
+      duration: 1100,
+    }
+  }
+
+  private cameraPose(preset: CameraPreset): CameraPose {
+    const d = this.maxDim
+    switch (preset) {
+      case 'overview':
+        return {
+          position: new THREE.Vector3(d * 0.03, d * 0.34, d * 0.98),
+          target: new THREE.Vector3(0, 0, 0),
+        }
+      case 'top':
+        return {
+          position: new THREE.Vector3(0, d * 0.72, d * 0.02),
+          target: new THREE.Vector3(0, 0, 0),
+        }
+      case 'human': {
+        const z = d * 0.22
+        const ground = this.groundHeightAt(0, z)
+        return {
+          // 人眼高 1.7 m，目标略低于视点以保持接近水平的视线
+          position: new THREE.Vector3(0, ground + 1.7, z),
+          target: new THREE.Vector3(0, ground + 1.4, 0),
+        }
+      }
+      case 'drone':
+      default:
+        return {
+          // 低空航拍：绕场址斜视，比全景机位低一个数量级
+          position: new THREE.Vector3(d * 0.3, d * 0.1, d * 0.62),
+          target: new THREE.Vector3(0, 0, 0),
+        }
+    }
+  }
+
+  /** 取地形表面高程（世界坐标），用于人高视角落地 */
+  private groundHeightAt(x: number, z: number) {
+    if (!this.terrainMesh) return 0
+    this.terrainGroup.updateMatrixWorld(true)
+    this.raycaster.set(
+      new THREE.Vector3(x, this.maxDim * 3, z),
+      new THREE.Vector3(0, -1, 0),
+    )
+    const hit = this.raycaster.intersectObject(this.terrainMesh, false)[0]
+    return hit ? hit.point.y : 0
   }
 
   private onPointerMove = (event: PointerEvent) => {
@@ -625,6 +693,16 @@ export class TerrainScene {
       this.applyLighting()
     }
 
+    if (this.flight) {
+      const f = this.flight
+      f.elapsed += dt * 1000
+      const t = Math.min(1, f.elapsed / f.duration)
+      const k = t * t * (3 - 2 * t)
+      this.camera.position.lerpVectors(f.from.position, f.to.position, k)
+      this.controls.target.lerpVectors(f.from.target, f.to.target, k)
+      if (t >= 1) this.flight = null
+    }
+
     this.controls.update()
     if (this.pointerDirty) {
       this.pointerDirty = false
@@ -633,6 +711,7 @@ export class TerrainScene {
 
     this.sky.update(this.elapsed * 1000)
     this.renderer.render(this.scene, this.camera)
+    this.sky.composite()
 
     this.frames++
     const now = performance.now()
@@ -659,6 +738,7 @@ export class TerrainScene {
 
   capture(): string {
     this.renderer.render(this.scene, this.camera)
+    this.sky.composite()
     return this.renderer.domElement.toDataURL('image/jpeg', 0.9)
   }
 

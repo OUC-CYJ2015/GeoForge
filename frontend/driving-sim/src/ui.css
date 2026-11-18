@@ -1,0 +1,152 @@
+/* GeoForge Driving Lab · UI 样式 */
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #0a0d12; color: #e7edf3; font-family: -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif; }
+
+#app { position: fixed; inset: 0; }
+#scene-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+/* ============ 顶部 HUD ============ */
+#hud-top {
+  position: absolute; top: 0; left: 0; right: 0; height: 44px;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 16px; gap: 12px;
+  background: linear-gradient(180deg, rgba(10,13,18,.85), rgba(10,13,18,0));
+  z-index: 20; font-size: 13px;
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand .dot { width: 10px; height: 10px; border-radius: 50%; background: #3ee6a0; box-shadow: 0 0 8px #3ee6a0; }
+.brand .title { font-weight: 600; letter-spacing: 0.5px; }
+.brand .version { color: #7b8794; font-size: 11px; }
+.scene-info { color: #a6b0bf; display: flex; gap: 8px; }
+.scene-info .sep { color: #2c3644; }
+.top-actions button { background: #1a2230; border: 1px solid #2c3644; color: #e7edf3; padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; }
+.top-actions button:hover { background: #242e3e; }
+
+/* ============ 面板通用 ============ */
+.panel {
+  position: absolute; top: 56px; bottom: 180px; width: 300px;
+  background: rgba(15, 20, 28, 0.88);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(62, 230, 160, 0.15);
+  border-radius: 8px;
+  overflow-y: auto;
+  z-index: 10;
+}
+#panel-left { left: 12px; }
+#panel-right { right: 12px; bottom: 196px; width: 330px; }
+
+.panel-section { padding: 12px 14px; border-bottom: 1px solid #1a2230; }
+.panel-section:last-child { border-bottom: none; }
+.panel-section h3 { margin: 0 0 10px; font-size: 12px; font-weight: 600; color: #3ee6a0; letter-spacing: 1px; text-transform: uppercase; }
+
+.row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.row label { flex: 0 0 72px; font-size: 12px; color: #a6b0bf; }
+.row select, .row input[type=text] { flex: 1; background: #0f1520; border: 1px solid #2c3644; color: #e7edf3; padding: 5px 8px; border-radius: 4px; font-size: 12px; }
+.row button { flex: 1; background: #1a2230; border: 1px solid #2c3644; color: #e7edf3; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; }
+.row button:hover { background: #242e3e; }
+.row button.primary { background: #1565c0; border-color: #1565c0; }
+.row button.primary:hover { background: #1976d2; }
+
+button.block { width: 100%; padding: 8px; background: #1a2230; border: 1px solid #2c3644; color: #e7edf3; border-radius: 4px; cursor: pointer; font-size: 12px; margin-top: 6px; }
+button.block:hover { background: #242e3e; }
+
+.toggle-row label { display: block; font-size: 12px; color: #e7edf3; padding: 3px 0; cursor: pointer; }
+.toggle-row input[type=checkbox] { margin-right: 6px; accent-color: #3ee6a0; }
+
+/* ============ 仪表盘 ============ */
+.gauge-row { display: flex; gap: 12px; margin-bottom: 10px; }
+.gauge { flex: 1; position: relative; height: 110px; }
+.gauge canvas { width: 100% !important; height: 100% !important; }
+.gauge-label { position: absolute; bottom: 2px; left: 0; right: 0; text-align: center; font-size: 10px; color: #7b8794; }
+
+.gear-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.gear-box {
+  width: 46px; height: 46px; border-radius: 6px;
+  background: linear-gradient(145deg, #0f1520, #1a2230);
+  border: 2px solid #2c3644;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 22px; font-weight: 700; color: #3ee6a0;
+  box-shadow: inset 0 0 10px rgba(62,230,160,.2);
+}
+.gear-box.D { color: #1565c0; }
+.gear-box.R { color: #ff6b6b; }
+.gear-box.P { color: #ffd93d; }
+.gear-box.N { color: #3ee6a0; }
+.gear-text { font-size: 12px; color: #a6b0bf; }
+
+.metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.metric { background: #0f1520; border-radius: 4px; padding: 6px 8px; border: 1px solid #1a2230; }
+.metric-label { font-size: 10px; color: #7b8794; }
+.metric-value { font-size: 14px; font-weight: 600; color: #e7edf3; margin-top: 2px; }
+.metric-value small { font-size: 10px; color: #7b8794; font-weight: 400; }
+
+/* ============ 图表 ============ */
+.chart-tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+.chart-tab { flex: 1; padding: 5px; background: #0f1520; border: 1px solid #2c3644; color: #a6b0bf; border-radius: 4px; cursor: pointer; font-size: 11px; }
+.chart-tab.active { background: #1565c0; border-color: #1565c0; color: #fff; }
+.chart-container { height: 160px; position: relative; }
+.chart { position: absolute; inset: 0; display: none; }
+.chart.active { display: block; }
+
+/* ============ 底部事件日志 ============ */
+#panel-bottom {
+  position: absolute; left: 12px; right: 12px; bottom: 12px; height: 164px;
+  background: rgba(15, 20, 28, 0.88);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(62, 230, 160, 0.15);
+  border-radius: 8px;
+  z-index: 10; overflow: hidden;
+}
+.bottom-row { display: flex; gap: 14px; }
+.score-box { flex: 0 0 200px; text-align: center; border-right: 1px solid #1a2230; padding: 6px 14px; }
+.score-label { font-size: 11px; color: #7b8794; text-transform: uppercase; letter-spacing: 1px; }
+.score-value { font-size: 42px; font-weight: 700; color: #3ee6a0; line-height: 1.1; text-shadow: 0 0 16px rgba(62,230,160,.4); }
+.score-sub { font-size: 11px; color: #a6b0bf; }
+.score-value.danger { color: #ff6b6b; text-shadow: 0 0 16px rgba(255,107,107,.4); }
+.score-value.warn { color: #ffd93d; text-shadow: 0 0 16px rgba(255,217,61,.4); }
+
+.event-log { flex: 1; height: 128px; overflow-y: auto; font-size: 12px; font-family: "IBM Plex Mono", Consolas, monospace; }
+.event-line { padding: 2px 0; border-bottom: 1px dashed #1a2230; color: #a6b0bf; }
+.event-line .ts { color: #4a5568; margin-right: 8px; }
+.event-line.info { color: #a6b0bf; }
+.event-line.warn { color: #ffd93d; }
+.event-line.danger { color: #ff6b6b; }
+.event-line.ok { color: #3ee6a0; }
+
+/* ============ ADAS 提示 ============ */
+#alert-bar {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  background: rgba(255, 107, 107, 0.92); color: #fff; padding: 12px 24px;
+  border-radius: 6px; font-size: 18px; font-weight: 600;
+  z-index: 30; display: flex; align-items: center; gap: 12px;
+  box-shadow: 0 8px 32px rgba(255,107,107,.4);
+  animation: pulse 1.2s infinite;
+}
+#alert-bar.hidden { display: none; }
+#alert-icon { font-size: 22px; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .7; } }
+
+/* 滚动条 */
+.panel::-webkit-scrollbar, .event-log::-webkit-scrollbar { width: 6px; }
+.panel::-webkit-scrollbar-thumb, .event-log::-webkit-scrollbar-thumb { background: #2c3644; border-radius: 3px; }
+
+/* ============ 安全评价报告 ============ */
+#safety-report-area {
+  margin-top: 10px; padding: 10px; background: #0f1520; border: 1px solid #1a2230; border-radius: 4px;
+}
+.report-score { text-align: center; padding: 8px 0; border-bottom: 1px solid #1a2230; margin-bottom: 8px; }
+.report-score-label { font-size: 10px; color: #7b8794; text-transform: uppercase; letter-spacing: 1px; }
+.report-score-num { font-size: 40px; font-weight: 700; color: #3ee6a0; text-shadow: 0 0 12px rgba(62,230,160,.4); line-height: 1.1; }
+.report-score-num.warn { color: #ffd93d; text-shadow: 0 0 12px rgba(255,217,61,.4); }
+.report-score-num.danger { color: #ff6b6b; text-shadow: 0 0 12px rgba(255,107,107,.4); }
+.report-grade { font-size: 13px; color: #a6b0bf; margin-top: 2px; }
+
+.report-dims { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-size: 11px; }
+.dim-card {
+  background: #0a0d12; border: 1px solid #1a2230; border-radius: 3px; padding: 5px 7px;
+}
+.dim-card .dim-name { color: #a6b0bf; font-size: 10px; }
+.dim-card .dim-score { font-weight: 600; font-size: 15px; color: #3ee6a0; }
+.dim-card .dim-score.warn { color: #ffd93d; }
+.dim-card .dim-score.danger { color: #ff6b6b; }
+.dim-card .dim-penalty { font-size: 10px; color: #7b8794; }

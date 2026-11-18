@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>GeoForge · 智能驾驶仿真实验室</title>
+  <link rel="stylesheet" href="./src/ui.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+      "echarts": "https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.esm.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <!-- 三维视图 -->
+    <canvas id="scene-canvas"></canvas>
+
+    <!-- 顶部 HUD -->
+    <header id="hud-top">
+      <div class="brand">
+        <span class="dot"></span>
+        <span class="title">GeoForge Driving Lab</span>
+        <span class="version">v1.0</span>
+      </div>
+      <div class="scene-info">
+        <span id="scenario-label">工况：城市快速路 · 白天 · 晴</span>
+        <span class="sep">|</span>
+        <span id="fps-label">FPS 60</span>
+        <span class="sep">|</span>
+        <span id="camera-label">视角：第三人称</span>
+      </div>
+      <div class="top-actions">
+        <button id="btn-reset" title="重置仿真">重置</button>
+        <button id="btn-view" title="切换视角">视角</button>
+      </div>
+    </header>
+
+    <!-- 左侧面板：仿真控制 -->
+    <aside id="panel-left" class="panel">
+      <section class="panel-section">
+        <h3>仿真控制</h3>
+        <div class="row">
+          <button id="btn-start" class="primary">▶ 开始</button>
+          <button id="btn-pause">⏸ 暂停</button>
+          <button id="btn-step">⏭ 单步</button>
+        </div>
+        <div class="row">
+          <label>时间缩放</label>
+          <select id="time-scale">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+            <option value="4">4×</option>
+          </select>
+        </div>
+        <div class="row">
+          <label>模式</label>
+          <select id="drive-mode">
+            <option value="autopilot">自动驾驶</option>
+            <option value="manual">手动驾驶 (WASD)</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <h3>智能工况生成</h3>
+        <div class="row">
+          <label>场景类型</label>
+          <select id="scn-type">
+            <option value="highway">高速公路</option>
+            <option value="urban">城市快速路</option>
+            <option value="rural">乡村道路</option>
+            <option value="intersection">十字路口</option>
+          </select>
+        </div>
+        <div class="row">
+          <label>交通密度</label>
+          <select id="scn-density">
+            <option value="0.3">稀疏</option>
+            <option value="0.6" selected>中等</option>
+            <option value="0.9">密集</option>
+          </select>
+        </div>
+        <div class="row">
+          <label>天气</label>
+          <select id="scn-weather">
+            <option value="clear" selected>晴</option>
+            <option value="cloudy">多云</option>
+            <option value="rain">小雨</option>
+            <option value="night">夜间</option>
+            <option value="fog">雾天</option>
+          </select>
+        </div>
+        <div class="row">
+          <label>特殊事件</label>
+          <select id="scn-event">
+            <option value="none" selected>无</option>
+            <option value="cutin">前方车辆切入</option>
+            <option value="brake">前车急刹</option>
+            <option value="pedestrian">行人横穿</option>
+            <option value="obstacle">障碍物</option>
+            <option value="construction">施工围挡</option>
+          </select>
+        </div>
+        <button id="btn-generate" class="block">⚡ 生成新工况</button>
+      </section>
+
+      <section class="panel-section">
+        <h3>ADAS 开关</h3>
+        <div class="toggle-row">
+          <label><input type="checkbox" id="adas-acc" checked> ACC 自适应巡航</label>
+        </div>
+        <div class="toggle-row">
+          <label><input type="checkbox" id="adas-lka" checked> LKA 车道保持</label>
+        </div>
+        <div class="toggle-row">
+          <label><input type="checkbox" id="adas-aeb" checked> AEB 自动刹车</label>
+        </div>
+        <div class="toggle-row">
+          <label><input type="checkbox" id="adas-ldw" checked> LDW 车道偏离预警</label>
+        </div>
+      </section>
+    </aside>
+
+    <!-- 右侧面板：仪表盘 + 数据 -->
+    <aside id="panel-right" class="panel">
+      <section class="panel-section">
+        <h3>主车仪表盘</h3>
+        <div class="gauge-row">
+          <div class="gauge" id="gauge-speed">
+            <canvas></canvas>
+            <div class="gauge-label">km/h</div>
+          </div>
+          <div class="gauge" id="gauge-rpm">
+            <canvas></canvas>
+            <div class="gauge-label">×1000 rpm</div>
+          </div>
+        </div>
+        <div class="gear-row">
+          <div class="gear-box" id="gear-box">N</div>
+          <div class="gear-text" id="gear-text">空挡 · T = 0 s</div>
+        </div>
+        <div class="metric-grid">
+          <div class="metric">
+            <div class="metric-label">纵向加速度</div>
+            <div class="metric-value" id="m-ax">0.00 <small>m/s²</small></div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">横向加速度</div>
+            <div class="metric-value" id="m-ay">0.00 <small>m/s²</small></div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">瞬时油耗</div>
+            <div class="metric-value" id="m-fc">0.00 <small>L/100km</small></div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">方向盘转角</div>
+            <div class="metric-value" id="m-sw">0.0 <small>°</small></div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">前车距离</div>
+            <div class="metric-value" id="m-fd">∞ <small>m</small></div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">TTC</div>
+            <div class="metric-value" id="m-ttc">— <small>s</small></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <h3>仿真数据图表</h3>
+        <div class="chart-tabs">
+          <button class="chart-tab active" data-tab="speed">速度</button>
+          <button class="chart-tab" data-tab="accel">加速度</button>
+          <button class="chart-tab" data-tab="fuel">油耗</button>
+          <button class="chart-tab" data-tab="risk">风险</button>
+          <button class="chart-tab" data-tab="safety">安全评价</button>
+        </div>
+        <div class="chart-container">
+          <div id="chart-speed" class="chart active"></div>
+          <div id="chart-accel" class="chart"></div>
+          <div id="chart-fuel" class="chart"></div>
+          <div id="chart-risk" class="chart"></div>
+          <div id="chart-safety" class="chart">
+            <div id="safety-radar" style="width:100%;height:100%"></div>
+          </div>
+        </div>
+        <div class="row">
+          <button id="btn-csv" class="block">⬇ 导出 CSV</button>
+        </div>
+        <div class="row">
+          <button id="btn-safety-eval" class="block primary" style="background:#2e7d32;border-color:#2e7d32">⚡ 生成公路安全评价</button>
+        </div>
+        <div id="safety-report-area" style="display:none">
+          <div class="report-score">
+            <div class="report-score-label">综合安全指数</div>
+            <div class="report-score-num" id="report-index">—</div>
+            <div class="report-grade" id="report-grade">—</div>
+          </div>
+          <div class="report-dims" id="report-dims"></div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- 底部事件日志 -->
+    <footer id="panel-bottom">
+      <section class="panel-section">
+        <h3>事件日志 &amp; 安全评分</h3>
+        <div class="bottom-row">
+          <div class="score-box">
+            <div class="score-label">综合安全评分</div>
+            <div class="score-value" id="safety-score">100</div>
+            <div class="score-sub" id="safety-sub">完美 - 无事件</div>
+          </div>
+          <div class="event-log" id="event-log"></div>
+        </div>
+      </section>
+    </footer>
+
+    <!-- ADAS 提示条 -->
+    <div id="alert-bar" class="hidden">
+      <span id="alert-icon">⚠</span>
+      <span id="alert-text">—</span>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

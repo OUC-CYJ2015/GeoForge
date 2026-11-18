@@ -104,8 +104,8 @@ function downloadPreview() {
 
 <template>
   <div class="drawings">
-      <section class="drawings__main scroll-thin">
-        <div class="toolbar">
+    <section class="drawings__main scroll-thin">
+      <div class="toolbar">
           <div class="toolbar__left">
             <h2 class="display">图纸库</h2>
             <span class="mono">{{ filtered.length }} / {{ drawings.length }} 份</span>
@@ -210,71 +210,77 @@ function downloadPreview() {
         </div>
       </section>
 
-      <aside v-if="preview" class="preview scroll-thin">
-        <header class="preview__head">
-          <div class="preview__title">
-            <span class="preview__format mono">{{ preview.format.toUpperCase() }}</span>
-            <h3>{{ preview.name }}</h3>
-          </div>
-          <div class="preview__actions">
-            <button
-              v-if="preview.format === 'pdf' && previewSrc"
-              class="btn btn--sm btn--ghost"
-              @click="downloadPreview"
-            >下载</button>
-            <button class="btn btn--sm" @click="closePreview">关闭</button>
-          </div>
-        </header>
+      <!-- 全屏居中预览模态 -->
+      <Teleport to="body">
+        <div v-if="preview" class="pv-overlay" @click.self="closePreview">
+          <div class="pv-dialog">
+            <header class="pv-head">
+              <div class="pv-title">
+                <span class="pv-format mono">{{ preview.format.toUpperCase() }}</span>
+                <h3>{{ preview.name }}</h3>
+              </div>
+              <div class="pv-actions">
+                <button
+                  v-if="preview.format === 'pdf' && previewSrc"
+                  class="btn btn--sm btn--ghost"
+                  @click="downloadPreview"
+                >下载</button>
+                <button class="btn btn--sm" @click="closePreview">关闭</button>
+              </div>
+            </header>
 
-        <div class="preview__frame">
-          <!-- PDF：真实 blob URL → 浏览器原生渲染（带工具栏/缩放/翻页） -->
-          <iframe
-            v-if="preview.format === 'pdf' && previewSrc && !previewSrc.startsWith('data:image')"
-            :src="previewSrc"
-            :title="preview.name"
-          />
-          <!-- seed demo / canvas data URL：直接 img -->
-          <img
-            v-else-if="preview.format === 'pdf' && previewSrc.startsWith('data:image')"
-            :src="previewSrc"
-            :alt="preview.name"
-            class="preview__img"
-          />
-          <!-- 加载中 -->
-          <div v-else-if="previewLoading" class="preview__empty mono">加载中…</div>
-          <!-- DWG 占位 -->
-          <div v-else-if="preview.format === 'dwg'" class="preview__dwg-note">
-            <p class="display">DWG 在线预览 · 待接入后端解析</p>
-            <p class="preview__dwg-desc">
-              DWG 文件已解析图层元数据，但浏览器端暂无 CAD 在线渲染器。下一步接入 LibreDWG SDK 将矢量图层
-              渲染为 Canvas 叠加显示（道路中心线 / 车道线 / 路基边界）。
-            </p>
-            <div class="preview__dwg-layers mono">
-              <span v-for="(l, i) in (preview.layers ?? [])" :key="i">{{ l }}</span>
-              <span v-if="!preview.layers?.length">— 图层数据待解析 —</span>
+            <div class="pv-body">
+              <!-- PDF：真实 blob URL → 浏览器原生渲染（带工具栏/缩放/翻页） -->
+              <iframe
+                v-if="preview.format === 'pdf' && previewSrc && !previewSrc.startsWith('data:image')"
+                :src="previewSrc"
+                :title="preview.name"
+                class="pv-iframe"
+              />
+              <!-- seed demo / canvas data URL：直接 img，居中显示 -->
+              <div
+                v-else-if="preview.format === 'pdf' && previewSrc.startsWith('data:image')"
+                class="pv-img-wrap"
+              >
+                <img
+                  :src="previewSrc"
+                  :alt="preview.name"
+                  class="pv-img"
+                />
+              </div>
+              <!-- 加载中 -->
+              <div v-else-if="previewLoading" class="pv-empty mono">加载中…</div>
+              <!-- DWG 占位 -->
+              <div v-else-if="preview.format === 'dwg'" class="pv-dwg">
+                <p class="display">DWG 在线预览 · 待接入后端解析</p>
+                <p class="pv-dwg-desc">
+                  DWG 文件已解析图层元数据，但浏览器端暂无 CAD 在线渲染器。下一步接入 LibreDWG SDK 将矢量图层
+                  渲染为 Canvas 叠加显示（道路中心线 / 车道线 / 路基边界）。
+                </p>
+                <div class="pv-dwg-layers mono">
+                  <span v-for="(l, i) in (preview.layers ?? [])" :key="i">{{ l }}</span>
+                  <span v-if="!preview.layers?.length">— 图层数据待解析 —</span>
+                </div>
+                <button
+                  v-if="preview.url"
+                  class="btn btn--ghost"
+                  @click="downloadPreview"
+                >下载原始文件</button>
+              </div>
+              <!-- 都没有 -->
+              <div v-else class="pv-empty mono">暂无预览</div>
             </div>
-            <button
-              v-if="preview.url"
-              class="btn btn--ghost"
-              @click="downloadPreview"
-            >下载原始文件</button>
           </div>
-          <!-- 都没有 -->
-          <div v-else class="preview__empty mono">暂无预览</div>
         </div>
-      </aside>
+      </Teleport>
     </div>
 </template>
 
 <style scoped>
 .drawings {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 0;
+  display: flex;
+  flex-direction: column;
   height: 100%;
-  transition: grid-template-columns 0.24s ease;
-}
-.drawings:has(.preview) {
-  grid-template-columns: minmax(0, 1fr) 420px;
 }
 
 .drawings__main {
@@ -458,54 +464,77 @@ function downloadPreview() {
   margin-top: 6px;
 }
 
-.preview {
-  border-left: 1px solid var(--line);
-  background: rgba(8, 12, 16, 0.6);
+/* ===== 全屏居中预览模态 ===== */
+.pv-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  background: rgba(4, 7, 11, 0.82);
+  backdrop-filter: blur(12px);
+}
+.pv-dialog {
+  width: 100%;
+  max-width: 1280px;
+  height: 100%;
+  max-height: calc(100vh - 56px);
   display: flex;
   flex-direction: column;
+  border: 1px solid rgba(148, 178, 208, 0.22);
+  border-radius: 6px;
+  background: rgba(10, 15, 20, 0.96);
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.7);
+  overflow: hidden;
 }
-.preview__head {
+.pv-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 18px;
+  padding: 12px 20px;
   border-bottom: 1px solid var(--line);
   gap: 12px;
+  flex-shrink: 0;
 }
-.preview__title {
+.pv-title {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
-.preview__format {
+.pv-format {
   font-size: 10px;
   letter-spacing: 0.14em;
-  padding: 2px 8px;
+  padding: 3px 10px;
   border: 1px solid var(--line);
   border-radius: 2px;
   color: var(--muted);
 }
-.preview__title h3 {
+.pv-title h3 {
   margin: 0;
   font-size: 14px;
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.preview__actions {
+.pv-actions {
   display: flex;
   gap: 6px;
   flex-shrink: 0;
 }
-.preview__frame {
+.pv-body {
   flex: 1;
   min-height: 0;
   position: relative;
-  overflow: auto;
-  background: #fff;
+  background: #0e141a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
 }
-.preview__frame iframe {
+.pv-iframe {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -513,43 +542,49 @@ function downloadPreview() {
   border: none;
   background: #fff;
 }
-.preview__img {
+.pv-img-wrap {
+  width: 100%;
+  height: 100%;
+  padding: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}
+.pv-img {
   display: block;
   max-width: 100%;
+  max-height: 100%;
+  width: auto;
   height: auto;
-  margin: 0 auto;
+  margin: auto;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.45);
+  border-radius: 2px;
 }
-.preview__empty {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
+.pv-empty {
   color: var(--muted-2);
-  background: rgba(8, 12, 16, 0.6);
+  background: transparent;
 }
-.preview__dwg-note {
-  position: absolute;
-  inset: 0;
+.pv-dwg {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  padding: 30px;
+  padding: 40px;
   text-align: center;
   color: var(--text-dim);
-  overflow: auto;
+  max-width: 480px;
 }
-.preview__dwg-note .display {
-  font-size: 18px;
+.pv-dwg .display {
+  font-size: 20px;
   color: var(--text);
 }
-.preview__dwg-desc {
-  max-width: 340px;
+.pv-dwg-desc {
   font-size: 12px;
   line-height: 1.7;
   color: var(--muted);
 }
-.preview__dwg-layers {
+.pv-dwg-layers {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -561,7 +596,7 @@ function downloadPreview() {
   border-bottom: 1px dashed var(--line);
   margin: 6px 0;
 }
-.preview__dwg-layers span {
+.pv-dwg-layers span {
   padding: 3px 8px;
   border: 1px solid rgba(242, 163, 60, 0.3);
   border-radius: 2px;

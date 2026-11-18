@@ -22,7 +22,7 @@ import { putFile, getFile, deleteFile, revokeBlobUrl } from '@/lib/fileStore'
 
 const STORE_KEY = 'geoforge.studio.projects.v3'
 const DRAWINGS_KEY = 'geoforge.studio.drawings.v2'
-const MODELS_KEY = 'geoforge.studio.models.v2'
+const MODELS_KEY = 'geoforge.studio.models.v3'
 const SCENARIOS_KEY = 'geoforge.studio.scenarios.v2'
 const RUNS_KEY = 'geoforge.studio.runs.v2'
 const REPORTS_KEY = 'geoforge.studio.reports.v2'
@@ -244,6 +244,17 @@ export const useProjectsStore = defineStore('projects', {
     // ---- Project ----
     byId: (state) => (id: string) => state.projects.find((p) => p.id === id) ?? null,
     sorted: (state) => [...state.projects].sort((a, b) => b.updatedAt - a.updatedAt),
+    // ---- Models / Scenarios / Runs / Reports ----
+    modelsFor: (state) => (projectId: string) =>
+      state.models.filter((m) => m.projectId === projectId).sort((a, b) => b.updatedAt - a.updatedAt),
+    scenariosFor: (state) => (projectId: string) =>
+      state.scenarios.filter((s) => s.projectId === projectId).sort((a, b) => b.createdAt - a.createdAt),
+    runsFor: (state) => (projectId: string) =>
+      state.runs.filter((r) => r.projectId === projectId).sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0)),
+    reportsFor: (state) => (projectId: string) =>
+      state.reports.filter((r) => r.projectId === projectId).sort((a, b) => b.generatedAt - a.generatedAt),
+    drawingsFor: (state) => (projectId: string) =>
+      state.drawings.filter((d) => d.projectId === projectId),
     stats: (state) => {
       const list = state.projects
       const ready = list.filter((p) => p.status === 'ready')
@@ -769,6 +780,16 @@ export const useProjectsStore = defineStore('projects', {
         metrics,
         summary,
         hazards,
+        // —— 新增必填字段（本地 mock 默认值）——
+        status: 'draft',
+        version: 1,
+        roadGrade: 'first_class',
+        specVersion: 'JTG_D20_2017',
+        ruleResults: [],
+        sections: [],
+        auditChain: [
+          { actor: 'engineer', action: 'create', ts: Date.now() },
+        ],
       }
       this.reports.push(report)
       this.persist()
@@ -957,21 +978,32 @@ function seedDrawings(projects: Project[]): Drawing[] {
 
 function seedModels(projects: Project[]): RoadModel[] {
   const now = Date.now()
-  const kinds: Array<RoadModel['kind']> = ['terrain', 'road', 'intersection']
-  return projects.map((p, i) => ({
-    id: uid('md'),
-    projectId: p.id,
-    name: `${p.name} · 道路模型`,
-    kind: kinds[i % kinds.length],
-    status: 'ready',
-    progress: 100,
-    terrainSeed: p.seed,
-    lengthKm: 4 + i * 1.5,
-    lanes: i % 2 === 0 ? 4 : 2,
-    designSpeedKmh: [60, 80, 100, 120][i % 4],
-    createdAt: now - 1000 * 60 * 60 * (10 + i * 5),
-    updatedAt: now - 1000 * 60 * 60 * (1 + i * 3),
-  }))
+  // 每个项目生成 3 个模型：道路 + 关键节点 + 局部路段（方便 SceneView 展示模型切换）
+  const variants: Array<{ name: string; kind: RoadModel['kind']; len: number; lanes: number; speed: number }> = [
+    { name: '道路模型（整体）', kind: 'road', len: 8, lanes: 4, speed: 100 },
+    { name: '关键节点（互通/交叉口）', kind: 'intersection', len: 3, lanes: 2, speed: 60 },
+    { name: '局部线形（典型路段）', kind: 'road', len: 2, lanes: 2, speed: 80 },
+  ]
+  const list: RoadModel[] = []
+  projects.forEach((p, pi) => {
+    variants.forEach((v, vi) => {
+      list.push({
+        id: uid('md'),
+        projectId: p.id,
+        name: `${p.name} · ${v.name}`,
+        kind: v.kind,
+        status: vi === 2 ? 'building' : 'ready',
+        progress: vi === 2 ? 65 : 100,
+        terrainSeed: p.seed,
+        lengthKm: v.len + pi * 0.5,
+        lanes: v.lanes,
+        designSpeedKmh: v.speed,
+        createdAt: now - 1000 * 60 * 60 * (20 + pi * 5 + vi),
+        updatedAt: now - 1000 * 60 * 60 * (1 + pi * 3 + vi),
+      })
+    })
+  })
+  return list
 }
 
 function seedScenarios(projects: Project[]): SimScenario[] {
@@ -1086,7 +1118,12 @@ function rollHazards(rng: () => number) {
     used.add(i)
     pick.push(templates[i])
   }
-  return pick
+  // HazardPoint 兼容：补上 id 和默认 location
+  return pick.map((h, idx) => ({
+    ...h,
+    id: uid('hz'),
+    location: { chainageStart: `K${10 + idx * 2}+${300 + idx * 20}` },
+  }))
 }
 
 function composeSummary(total: number, level: string, run?: SimRun) {

@@ -3,15 +3,16 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
 import { APP_CONFIG } from '@/config/app'
-import { TerrainScene, type ScenePick, type SceneStats } from '@/scene/TerrainScene'
+import { TerrainScene, type CameraPreset, type ScenePick, type SceneStats } from '@/scene/TerrainScene'
 import type { SkyQuality } from '@/lib/sky/WorldSky'
 import type { Extent, Project } from '@/types'
 import { toast } from '@/lib/toast'
 import { artifactUrl } from '@/lib/api'
 import { loadServiceTerrain } from '@/lib/terrain/serviceTerrain'
-import { crsById } from '@/lib/crs'
-import { fmtArea, fmtDms } from '@/lib/geo'
+import { fmtDms } from '@/lib/geo'
 import { formatDayOfYear } from '@/lib/sky/weather'
+import BimModelingPanel from '@/components/scene/BimModelingPanel.vue'
+import GisToolsPanel from '@/components/scene/GisToolsPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -20,6 +21,18 @@ const store = useProjectsStore()
 const id = computed(() => String(route.params.id))
 const project = computed(() => store.byId(id.value))
 
+// —— 模型上下文：支持 URL query modelId 指定，无则从当前激活模型推断 ——
+const allModels = computed(() => store.modelsFor(id.value))
+const modelId = computed(() => {
+  const q = route.query.modelId
+  if (typeof q === 'string' && q) return q
+  // 默认取 projectId 匹配的 seed 第一个模型
+  const first = allModels.value[0]
+  return first?.id ?? ''
+})
+const activeModel = computed(() => allModels.value.find((m) => m.id === modelId.value) ?? null)
+const selectedModelName = computed(() => activeModel.value?.name ?? '地形底座')
+
 const container = ref<HTMLDivElement>()
 const sceneRef = shallowRef<TerrainScene | null>(null)
 
@@ -27,7 +40,7 @@ const day = ref(172)
 const time = ref(17.6)
 const animateTime = ref(false)
 const timeSpeed = ref(0.35)
-const cloud = ref(0.24)
+const cloud = ref(0)
 const haze = ref(true)
 const quality = ref<SkyQuality>('medium')
 const exaggeration = ref(1.15)
@@ -36,6 +49,7 @@ const shadowsOn = ref(true)
 const shadowsSupported = ref(true)
 const wireframe = ref(false)
 const autoRotate = ref(true)
+const viewPreset = ref<CameraPreset | null>('drone')
 const imageryOn = ref(false)
 const imageryState = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
 const terrainState = ref<'demo' | 'loading' | 'ready' | 'failed'>('demo')
@@ -45,6 +59,63 @@ const terrainMeta = ref<{ level: number; tiles: number; min: number; max: number
 const skyStatus = ref<'loading' | 'ready' | 'error'>('loading')
 const skyError = ref('')
 const webglError = ref('')
+
+// —— 右侧生产工具面板 ——
+type RightTab = 'modeling' | 'gis' | 'fusion' | null
+const rightTab = ref<RightTab>(null)
+function toggleRightTab(t: Exclude<RightTab, null>) {
+  rightTab.value = rightTab.value === t ? null : t
+}
+
+// —— 建模产物（叠加在 canvas 上的标记）——
+type BimKind = 'road' | 'interchange' | 'bridge' | 'embankment' | 'culvert' | 'tunnel'
+interface ModeledShape {
+  id: string
+  kind: BimKind
+  name: string
+  left: number
+  top: number
+}
+const modeledShapes = ref<ModeledShape[]>([])
+
+function onModeled(shape: { id: string; kind: BimKind; name: string }) {
+  modeledShapes.value.push({
+    ...shape,
+    left: 18 + Math.random() * 24,
+    top: 28 + Math.random() * 36,
+  })
+}
+
+function removeModeled(id: string) {
+  modeledShapes.value = modeledShapes.value.filter((s) => s.id !== id)
+}
+
+// —— ③ 多源数据融合 ——
+type DataSourceKind = 'dem' | 'imagery' | 'vector' | 'pointcloud' | 'traffic'
+interface FusionSource {
+  id: string
+  name: string
+  kind: DataSourceKind
+  visible: boolean
+  opacity: number
+  meta: string
+}
+const fusionSources = ref<FusionSource[]>([
+  { id: 'fs_dem', name: 'DEM 高程瓦片', kind: 'dem', visible: true, opacity: 1, meta: 'geoforge-service Quantized Mesh' },
+  { id: 'fs_img', name: '卫星影像（ArcGIS）', kind: 'imagery', visible: true, opacity: 0.85, meta: 'World Imagery RGB 0.5m' },
+  { id: 'fs_dwg', name: 'DWG 道路中心线', kind: 'vector', visible: true, opacity: 0.9, meta: 'K128-K144 · 5 图层' },
+  { id: 'fs_lidar', name: 'LiDAR 点云（demo）', kind: 'pointcloud', visible: false, opacity: 0.7, meta: '1.2M points · LAS 1.4' },
+  { id: 'fs_traffic', name: '交通量 CSV', kind: 'traffic', visible: false, opacity: 0.8, meta: 'OD 调查 2024Q3 · 12 个观测点' },
+])
+
+const fusionLoading = ref(false)
+function refreshFusion() {
+  fusionLoading.value = true
+  setTimeout(() => {
+    fusionLoading.value = false
+    toast('多源数据融合刷新完成', 'ok')
+  }, 800)
+}
 
 const stats = ref<SceneStats>({
   fps: 0,
@@ -56,7 +127,6 @@ const stats = ref<SceneStats>({
 const pick = ref<ScenePick | null>(null)
 const sun = ref({ day: 172, time: 17.6, elevation: 19, azimuth: 285 })
 
-const crs = computed(() => (project.value ? crsById(project.value.crs) : null))
 const dataSourceLabel = computed(() => {
   if (terrainState.value === 'loading') {
     return terrainProgress.value ? `服务 DEM ${terrainProgress.value}` : '服务 DEM 载入中'
@@ -97,6 +167,7 @@ onMounted(() => {
         },
         onInteract: () => {
           autoRotate.value = false
+          viewPreset.value = null
         },
       },
     })
@@ -285,7 +356,13 @@ function toggleImagery() {
 }
 
 function resetCamera() {
+  viewPreset.value = 'drone'
   sceneRef.value?.resetCamera()
+}
+
+function setView(preset: CameraPreset) {
+  viewPreset.value = preset
+  sceneRef.value?.setCameraPreset(preset)
 }
 
 function capture() {
@@ -347,14 +424,29 @@ const coordLabel = computed(() => {
     </div>
 
     <template v-if="project && !webglError">
-      <div class="scene-toolbar">
-        <button class="scene-toolbar__btn" type="button" @click="capture" title="保存截图">截图</button>
-        <button class="scene-toolbar__btn" type="button" @click="resetCamera" title="复位视角">复位</button>
-        <button class="scene-toolbar__btn" type="button" @click="openSetup" title="打开三维模型">模型</button>
-      </div>
-
       <aside class="panel-left scroll-thin">
-        <div class="section-title">时间与光照</div>
+        <!-- 场景模型切换（合并进左侧面板，避免重叠） -->
+        <div class="section-title">场景模型</div>
+        <div class="model-switch">
+          <div v-if="allModels.length <= 1" class="model-switch__single mono">
+            {{ activeModel?.name ?? '地形底座' }}
+          </div>
+          <div v-else class="model-switch__list">
+            <button
+              v-for="m in allModels"
+              :key="m.id"
+              type="button"
+              class="model-switch__item"
+              :class="{ 'is-on': m.id === modelId }"
+              @click="router.push({ name: 'scene', params: { id }, query: { modelId: m.id } })"
+            >
+              <span class="model-switch__kind mono">{{ m.kind }}</span>
+              <span class="model-switch__name">{{ m.name }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="section-title section-title--gap">时间与光照</div>
         <div class="ctrl">
           <div class="ctrl__head">
             <span>日期</span>
@@ -440,7 +532,13 @@ const coordLabel = computed(() => {
           <span>自动环绕</span>
           <button class="switch" :class="{ 'is-on': autoRotate }" @click="toggleAutoRotate" />
         </div>
-        <button class="btn btn--sm btn--block" @click="resetCamera">复位到全景</button>
+        <div class="seg view-presets">
+          <button class="seg__btn" :class="{ 'is-on': viewPreset === 'overview' }" @click="setView('overview')">全景</button>
+          <button class="seg__btn" :class="{ 'is-on': viewPreset === 'drone' }" @click="setView('drone')">无人机</button>
+          <button class="seg__btn" :class="{ 'is-on': viewPreset === 'human' }" @click="setView('human')">人高</button>
+          <button class="seg__btn" :class="{ 'is-on': viewPreset === 'top' }" @click="setView('top')">俯视</button>
+        </div>
+        <button class="btn btn--sm btn--block" @click="resetCamera">复位视角</button>
 
         <div class="panel-note">
           <p class="eyebrow">数据说明</p>
@@ -487,6 +585,112 @@ const coordLabel = computed(() => {
           <span>{{ stats.calls }} draw</span>
         </div>
       </footer>
+
+      <!-- 右上控件组（生产工具 + 场景工具统一一排） -->
+      <div class="scene-toolbar">
+        <button
+          class="scene-toolbar__btn"
+          :class="{ 'is-on': rightTab === 'modeling' }"
+          type="button"
+          title="BIM 建模（图纸 / 参数化）"
+          @click="toggleRightTab('modeling')"
+        >建模</button>
+        <button
+          class="scene-toolbar__btn"
+          :class="{ 'is-on': rightTab === 'gis' }"
+          type="button"
+          title="GIS 功能"
+          @click="toggleRightTab('gis')"
+        >GIS</button>
+        <button
+          class="scene-toolbar__btn"
+          :class="{ 'is-on': rightTab === 'fusion' }"
+          type="button"
+          title="多源数据融合"
+          @click="toggleRightTab('fusion')"
+        >融合</button>
+        <span class="scene-toolbar__sep" />
+        <button class="scene-toolbar__btn" type="button" @click="capture" title="保存截图">截图</button>
+        <button class="scene-toolbar__btn" type="button" @click="resetCamera" title="复位视角">复位</button>
+        <button class="scene-toolbar__btn" type="button" @click="openSetup" title="打开三维模型">模型</button>
+      </div>
+
+      <!-- ① BIM 建模面板 -->
+      <BimModelingPanel
+        v-if="rightTab === 'modeling'"
+        :project-id="id"
+        :project-name="project.name"
+        :active-model-name="activeModel?.name ?? '地形底座'"
+        :shapes="modeledShapes"
+        @close="rightTab = null"
+        @generated="onModeled"
+        @remove="removeModeled"
+      />
+
+      <!-- ② GIS 工具面板 -->
+      <GisToolsPanel
+        v-if="rightTab === 'gis'"
+        :project="project"
+        :pick="pick"
+        :contours="contours"
+        :imagery-on="imageryOn"
+        :imagery-state="imageryState"
+        @close="rightTab = null"
+        @toggle-contours="toggleContours"
+        @toggle-imagery="toggleImagery"
+        @reset-camera="resetCamera"
+      />
+
+      <!-- ③ 多源数据融合面板 -->
+      <aside v-if="rightTab === 'fusion'" class="panel-right scroll-thin">
+        <div class="panel-right__head">
+          <span class="mono">多源数据融合</span>
+          <button class="panel-right__close" @click="rightTab = null">×</button>
+        </div>
+
+        <button class="btn btn--primary btn--block" :disabled="fusionLoading" @click="refreshFusion">
+          {{ fusionLoading ? '融合中…' : '刷新融合' }}
+        </button>
+
+        <div class="section-title section-title--gap">数据源（{{ fusionSources.length }}）</div>
+        <div class="fusion-list">
+          <div v-for="s in fusionSources" :key="s.id" class="fusion-item">
+            <div class="fusion-item__head">
+              <span class="fusion-item__kind mono" :class="`fusion-item__kind--${s.kind}`">{{ s.kind }}</span>
+              <span class="fusion-item__name">{{ s.name }}</span>
+              <button class="switch" :class="{ 'is-on': s.visible }" @click="s.visible = !s.visible" />
+            </div>
+            <div v-if="s.visible" class="fusion-item__body">
+              <div class="ctrl">
+                <div class="ctrl__head"><span>透明度</span><span class="mono ctrl__val">{{ Math.round(s.opacity * 100) }}%</span></div>
+                <input v-model.number="s.opacity" class="range" type="range" min="0" max="1" step="0.05" />
+              </div>
+              <p class="mono fusion-item__meta">{{ s.meta }}</p>
+            </div>
+          </div>
+        </div>
+
+        <button class="btn btn--ghost btn--sm btn--block" style="margin-top: 10px">+ 添加数据源（CSV / GeoJSON / LAZ）</button>
+      </aside>
+
+      <!-- canvas 上的建模占位覆盖物（半透明棱柱 + 标注） -->
+      <div v-if="modeledShapes.length" class="model-overlay">
+        <div
+          v-for="s in modeledShapes.slice(-6)"
+          :key="s.id"
+          class="model-prism"
+          :class="`model-prism--${s.kind}`"
+          :style="{ left: `${s.left}%`, top: `${s.top}%` }"
+        >
+          <span class="model-prism__tag mono">{{ s.name }}</span>
+        </div>
+      </div>
+
+      <!-- 融合数据源叠加指示条（底部状态栏） -->
+      <div v-if="fusionSources.some((s) => s.visible)" class="fusion-status mono">
+        {{ fusionSources.filter((s) => s.visible).length }} / {{ fusionSources.length }} 源 ·
+        {{ fusionSources.filter((s) => s.visible).map((s) => s.kind.toUpperCase()).join(' · ') }}
+      </div>
     </template>
   </div>
 </template>
@@ -532,6 +736,322 @@ const coordLabel = computed(() => {
   border-color: rgba(242, 163, 60, 0.35);
   background: rgba(242, 163, 60, 0.08);
 }
+.scene-toolbar__btn.is-on {
+  color: var(--accent);
+  border-color: rgba(242, 163, 60, 0.45);
+  background: rgba(242, 163, 60, 0.12);
+}
+.scene-toolbar__sep {
+  width: 1px;
+  height: 14px;
+  background: var(--line);
+  margin: 0 2px;
+}
+/* 场景模型切换（合并进 panel-left，避免独立浮动） */
+.model-switch { padding: 4px 14px 12px; }
+.model-switch__single {
+  font-size: 11px;
+  color: var(--accent);
+  padding: 6px 10px;
+  border: 1px dashed rgba(242, 163, 60, 0.35);
+  border-radius: 2px;
+  background: rgba(242, 163, 60, 0.05);
+}
+.model-switch__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.model-switch__item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+  transition: color 0.16s, border-color 0.16s, background 0.16s;
+}
+.model-switch__item:hover {
+  border-color: rgba(242, 163, 60, 0.35);
+  background: rgba(255, 255, 255, 0.04);
+}
+.model-switch__item.is-on {
+  border-color: rgba(242, 163, 60, 0.5);
+  background: rgba(242, 163, 60, 0.1);
+}
+.model-switch__kind {
+  font-size: 8px;
+  letter-spacing: 0.12em;
+  color: var(--muted-2);
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.model-switch__item.is-on .model-switch__kind {
+  color: rgba(242, 163, 60, 0.9);
+  border-color: rgba(242, 163, 60, 0.5);
+}
+.model-switch__name {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.model-switch__item.is-on .model-switch__name { color: var(--text); }
+
+
+/* ═══════════════════════════════════════════════════════ */
+/* 右侧生产工具面板（建模 / GIS / 融合）                     */
+/* ═══════════════════════════════════════════════════════ */
+.panel-right {
+  position: absolute;
+  top: 54px;
+  right: 14px;
+  bottom: 14px;
+  z-index: 19;
+  width: 300px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(148, 178, 208, 0.18);
+  border-radius: 4px;
+  background: rgba(8, 12, 16, 0.92);
+  backdrop-filter: blur(10px);
+  overflow-y: auto;
+}
+.panel-right__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--accent);
+}
+.panel-right__close {
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  font-size: 18px;
+  cursor: pointer;
+  line-height: 1;
+}
+.panel-right__close:hover { color: var(--text); }
+
+.section-title {
+  padding: 12px 14px 6px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.2em;
+  color: var(--muted-2);
+}
+.section-title--gap { margin-top: 6px; }
+
+.ctrl { padding: 4px 14px 10px; }
+.ctrl__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.ctrl__val { color: var(--accent); }
+.range { width: 100%; accent-color: var(--accent); }
+.input, select.input {
+  width: 100%;
+  padding: 5px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+}
+
+.ctrl-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 14px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.switch {
+  width: 28px;
+  height: 14px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  border: none;
+  cursor: pointer;
+  position: relative;
+  transition: background 0.16s;
+}
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #556;
+  transition: left 0.16s, background 0.16s;
+}
+.switch.is-on { background: rgba(242, 163, 60, 0.35); }
+.switch.is-on::after { left: 16px; background: var(--accent); }
+
+.seg { display: flex; gap: 2px; }
+.seg__btn {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 4px 0;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.seg__btn:first-child { border-radius: 2px 0 0 2px; }
+.seg__btn:last-child { border-radius: 0 2px 2px 0; }
+.seg__btn.is-on {
+  color: var(--accent);
+  background: rgba(242, 163, 60, 0.08);
+  border-color: rgba(242, 163, 60, 0.4);
+}
+
+.view-presets { margin: 4px 14px 8px; }
+
+.btn--block { width: 100%; margin: 8px 0 0; }
+.panel-right .btn--block { width: calc(100% - 28px); margin: 8px 14px 12px; }
+
+.panel-note {
+  padding: 0 14px 12px;
+  font-size: 10px;
+  color: var(--muted-2);
+  line-height: 1.7;
+}
+
+/* 建模占位覆盖物（canvas 上） */
+.model-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.model-prism {
+  position: absolute;
+  width: 60px;
+  height: 30px;
+  border: 1.5px solid rgba(242, 163, 60, 0.7);
+  border-radius: 2px;
+  background: rgba(242, 163, 60, 0.1);
+  box-shadow: 0 0 18px rgba(242, 163, 60, 0.25), inset 0 0 12px rgba(242, 163, 60, 0.15);
+}
+.model-prism--road {
+  width: 120px; height: 18px;
+  background: rgba(74, 144, 226, 0.12);
+  border-color: rgba(74, 144, 226, 0.7);
+}
+.model-prism--bridge {
+  width: 100px; height: 14px;
+  background: rgba(217, 119, 6, 0.15);
+  border-color: rgba(217, 119, 6, 0.7);
+}
+.model-prism--interchange {
+  width: 70px; height: 70px; border-radius: 50%;
+  background: rgba(155, 108, 220, 0.12);
+  border-color: rgba(155, 108, 220, 0.7);
+}
+.model-prism--embankment {
+  width: 110px; height: 16px;
+  background: rgba(216, 161, 90, 0.14);
+  border-color: rgba(216, 161, 90, 0.7);
+}
+.model-prism--culvert {
+  width: 34px; height: 34px; border-radius: 50%;
+  background: rgba(74, 144, 226, 0.12);
+  border-color: rgba(74, 144, 226, 0.7);
+}
+.model-prism--tunnel {
+  width: 90px; height: 24px;
+  background: rgba(82, 196, 26, 0.12);
+  border-color: rgba(82, 196, 26, 0.7);
+}
+.model-prism__tag {
+  position: absolute;
+  top: -16px;
+  left: 0;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 9px;
+  color: var(--accent);
+  white-space: nowrap;
+  text-shadow: 0 0 6px rgba(0, 0, 0, 0.9);
+}
+
+/* 融合 */
+.fusion-list { padding: 0 14px; display: flex; flex-direction: column; gap: 8px; }
+.fusion-item {
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.fusion-item__head {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+}
+.fusion-item__kind {
+  font-size: 9px;
+  padding: 2px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.fusion-item__kind--dem { color: #4a90e2; border-color: rgba(74, 144, 226, 0.5); }
+.fusion-item__kind--imagery { color: #52c41a; border-color: rgba(82, 196, 26, 0.5); }
+.fusion-item__kind--vector { color: #f2a33c; border-color: rgba(242, 163, 60, 0.5); }
+.fusion-item__kind--pointcloud { color: #9b6cdc; border-color: rgba(155, 108, 220, 0.5); }
+.fusion-item__kind--traffic { color: #e54d42; border-color: rgba(229, 77, 66, 0.5); }
+.fusion-item__name { font-size: 11px; color: var(--text-dim); }
+.fusion-item__body {
+  padding: 0 8px 8px;
+  border-top: 1px dashed var(--line);
+}
+.fusion-item__meta {
+  margin: 0;
+  font-size: 9px;
+  color: var(--muted-2);
+}
+
+/* 融合状态栏 */
+.fusion-status {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 17;
+  padding: 4px 14px;
+  font-size: 10px;
+  color: rgba(82, 196, 26, 0.85);
+  background: rgba(8, 12, 16, 0.8);
+  border: 1px solid rgba(82, 196, 26, 0.35);
+  border-radius: 2px;
+  backdrop-filter: blur(6px);
+}
+
 .scene-view__fail {
   position: absolute;
   inset: 0;

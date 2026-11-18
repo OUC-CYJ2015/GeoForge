@@ -11,11 +11,11 @@ const store = useProjectsStore()
 store.init()
 
 const id = computed(() => String(route.params.id))
-const models = computed(() => store.modelsOf(id.value))
+const models = computed(() => store.modelsFor(id.value))
 
 function goScene(m: RoadModel) {
   store.updateModel(m.id, { sceneId: m.id })
-  router.push({ name: 'scene', params: { id: id.value } })
+  router.push({ name: 'scene', params: { id: id.value }, query: { modelId: m.id } })
 }
 
 function goSimulation(m: RoadModel) {

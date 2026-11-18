@@ -80,8 +80,15 @@ function newProject() {
       </nav>
 
       <div class="rail__bottom">
-        <button class="rail__user" title="当前用户 · 点击退出登录" @click="logout">
+        <button class="rail__user" title="个人信息设置" @click="router.push({ name: 'profile' })">
           <span class="rail__user-avatar">{{ auth.currentUser.avatar }}</span>
+        </button>
+        <button class="rail__logout" title="退出登录" @click="logout">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15 4h4v16h-4" />
+            <path d="M10 8l-4 4 4 4" />
+            <path d="M6 12h9" />
+          </svg>
         </button>
 
         <div

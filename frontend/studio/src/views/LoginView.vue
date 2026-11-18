@@ -60,7 +60,7 @@ async function submit() {
   if (!ok) {
     error.value =
       form.value.username.toLowerCase() === 'admin'
-        ? '密码错误，admin 固定密码为 123456'
+        ? '账号或密码错误（admin 默认密码 123456，如已修改请用新密码）'
         : '用户名或密码错误'
     return
   }

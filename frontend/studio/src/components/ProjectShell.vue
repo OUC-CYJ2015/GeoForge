@@ -25,6 +25,11 @@ function closeDropdown() {
   dropdownOpen.value = false
 }
 
+function goProfile() {
+  closeDropdown()
+  router.push({ name: 'profile' })
+}
+
 function onDocClick(e: MouseEvent) {
   if (!dropdownRef.value) return
   if (!dropdownRef.value.contains(e.target as Node)) closeDropdown()
@@ -218,6 +223,12 @@ function canView(name: string): boolean {
               {{ isEngineer ? `业务域 ${domains.filter((d) => currentDomains?.[d]).length}/4` : '—' }}
             </span>
           </div>
+
+          <!-- 个人入口 -->
+          <div class="dropdown__section dropdown__section--foot">
+            <button class="btn btn--sm btn--ghost" @click="goProfile">个人信息设置</button>
+            <button class="btn btn--sm btn--ghost" @click="router.push({ name: 'library' })">返回项目库</button>
+          </div>
         </div>
       </div>
     </header>
@@ -358,6 +369,10 @@ function canView(name: string): boolean {
   padding-top: 10px;
   padding-bottom: 10px;
   background: rgba(0, 0, 0, 0.2);
+}
+.dropdown__section--foot {
+  display: flex;
+  gap: 8px;
 }
 .dropdown__title {
   display: block;

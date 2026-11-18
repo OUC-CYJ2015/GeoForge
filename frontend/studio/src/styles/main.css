@@ -239,6 +239,21 @@ textarea {
   font-size: 14px;
   line-height: 1;
 }
+.rail__logout {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  color: var(--muted-2);
+  transition: color 0.16s, border-color 0.16s, background 0.16s;
+}
+.rail__logout:hover {
+  color: var(--danger);
+  border-color: rgba(248, 113, 113, 0.4);
+  background: rgba(248, 113, 113, 0.08);
+}
 
 .rail__status {
   font-family: var(--font-mono);
