@@ -5,7 +5,7 @@ import type { EnergyFacility } from '@/types'
 
 export type EditorSelection =
   | { type: 'building'; id: string; name: string; lon: number; lat: number; zoneId?: string }
-  | { type: 'pv'; id: string; name: string; lon: number; lat: number; zoneId?: string }
+  | { type: EnergyFacility['kind']; id: string; name: string; lon: number; lat: number; zoneId?: string }
 
 interface EditorCallbacks {
   onSelect: (selection: EditorSelection | null) => void
@@ -28,7 +28,7 @@ type DragState =
     }
 
 /**
- * 场景实体编辑器：园区建筑与光伏组件的拾取、选中描边与拖动定位。
+ * 场景实体编辑器：拾取园区建筑和设备，支持拖动建筑与光伏组件。
  *
  * 交互在 pointerdown 捕获阶段拦截，命中实体时暂停 OrbitControls，
  * 拖动过程仅做视觉位移，松开鼠标后再把位移量提交给业务层持久化。
@@ -73,11 +73,11 @@ export class ObjectEditor {
   }
 
   private onPointerDown = (event: PointerEvent) => {
-    if (this.disposed || this.drag || event.button !== 0) return
+    if (this.disposed || this.drag || event.button !== 0 || !this.terrain.overlayRoot.visible) return
 
     const buildingHit = this.terrain.raycastAt(event.clientX, event.clientY, this.park.pickables)[0]
-    const pvHit = this.terrain.raycastAt(event.clientX, event.clientY, this.energy.pickables)[0]
-    const useBuilding = !!buildingHit && (!pvHit || buildingHit.distance <= pvHit.distance)
+    const equipmentHit = this.terrain.raycastAt(event.clientX, event.clientY, this.energy.pickables)[0]
+    const useBuilding = !!buildingHit && (!equipmentHit || buildingHit.distance <= equipmentHit.distance)
 
     if (useBuilding) {
       const buildingId = buildingHit.object.userData.buildingId as string | undefined
@@ -109,26 +109,28 @@ export class ObjectEditor {
       return
     }
 
-    if (pvHit && pvHit.instanceId != null) {
-      const facility = this.energy.getPvFacility(pvHit.instanceId)
-      const ground = facility ? this.terrain.pickTerrainPoint(event.clientX, event.clientY) : null
-      if (!facility || !ground) return
+    if (equipmentHit && equipmentHit.instanceId != null) {
+      const facility = this.energy.getFacility(equipmentHit.object, equipmentHit.instanceId)
+      if (!facility) return
       event.stopPropagation()
       event.preventDefault()
-      this.beginDrag(event)
-      this.drag = {
-        kind: 'pv',
-        id: facility.id,
-        facility,
-        startX: ground.x,
-        startZ: ground.z,
-        dx: 0,
-        dz: 0,
+      const ground = facility.kind === 'pv' ? this.terrain.pickTerrainPoint(event.clientX, event.clientY) : null
+      if (ground) {
+        this.beginDrag(event)
+        this.drag = {
+          kind: 'pv',
+          id: facility.id,
+          facility,
+          startX: ground.x,
+          startZ: ground.z,
+          dx: 0,
+          dz: 0,
+        }
       }
       this.park.selectBuilding(null)
-      this.energy.selectPv(facility.id)
+      this.energy.selectPv(facility.kind === 'pv' ? facility.id : null)
       this.callbacks.onSelect({
-        type: 'pv',
+        type: facility.kind,
         id: facility.id,
         name: facility.name,
         lon: facility.lon,

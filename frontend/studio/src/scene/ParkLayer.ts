@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import type { TerrainScene } from './TerrainScene'
 import type { ParkBuilding, ParkBuildingKind } from '@/lib/newenergy/park'
+import { detailServiceHall, SiteModel } from './ServiceAreaLayer'
 
 interface BuildingStyle {
   wall: string
@@ -61,7 +62,7 @@ export class ParkLayer {
   private readonly sunLight: THREE.DirectionalLight
   private readonly sunTarget = new THREE.Object3D()
   private readonly sunDir = new THREE.Vector3(0, 1, 0)
-  private disposables: Array<THREE.BufferGeometry | THREE.Material | THREE.Texture> = []
+  private disposables: Array<{ dispose(): void }> = []
 
   /** 屋顶候选区域 → 屋面高程（局部米制坐标，未乘地形夸张） */
   readonly roofTops: Record<string, number> = {}
@@ -273,6 +274,15 @@ export class ParkLayer {
           -building.depthM / 2 + 2.8,
         )
         group.add(stair)
+      }
+
+      if (building.zoneId === 'A-BUILDING' || building.id === 'bld-service-area-south') {
+        const details = new THREE.Group()
+        group.add(details)
+        const model = new SiteModel(details, () => 0)
+        detailServiceHall(model, building.widthM, building.depthM, building.heightM, false)
+        model.finish()
+        this.disposables.push(model)
       }
 
       this.buildingGroup.add(group)

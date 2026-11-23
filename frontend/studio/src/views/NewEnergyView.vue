@@ -4,17 +4,20 @@ import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
 import { useNewEnergyStore } from '@/stores/newEnergy'
 import { TerrainScene, type CameraPreset, type ScenePick, type SceneStats } from '@/scene/TerrainScene'
+import { equipmentModel, PV_WIDTH_M, PV_DEPTH_M } from '@/lib/newenergy/equipment'
 import { EnergyLayer, type EnergyLayerVisibility } from '@/scene/EnergyLayer'
 import { ParkLayer } from '@/scene/ParkLayer'
+import { ServiceAreaLayer } from '@/scene/ServiceAreaLayer'
 import { ObjectEditor, type EditorSelection } from '@/scene/ObjectEditor'
 import DrawingRecognitionDialog from '@/components/newenergy/DrawingRecognitionDialog.vue'
 import SceneTreePanel from '@/components/newenergy/SceneTreePanel.vue'
-import MultiSourceImportDialog from '@/components/newenergy/MultiSourceImportDialog.vue'
+import PvFeasibilityDialog from '@/components/newenergy/PvFeasibilityDialog.vue'
+import SiteDesignDialog from '@/components/newenergy/SiteDesignDialog.vue'
 import { ZONE_KIND_META } from '@/lib/newenergy/engine'
-import { SERVICE_AREA_DWG, SERVICE_AREA_ID, SERVICE_AREA_LAYERS } from '@/lib/newenergy/serviceArea'
+import { SERVICE_AREA_DWG, SERVICE_AREA_EXTENT, SERVICE_AREA_ID, SERVICE_AREA_IMAGERY, SERVICE_AREA_IMAGERY_DETAIL, SERVICE_AREA_LAYERS } from '@/lib/newenergy/serviceArea'
 import { buildParkBuildings } from '@/lib/newenergy/park'
 import type { SkyQuality } from '@/lib/sky/WorldSky'
-import type { EnergyConstraints, EnergyEnvKind, EnergyObjectives, EnergyRecognitionResult } from '@/types'
+import type { EnergyConstraints, EnergyFacility, EnergyObjectives, EnergyRecognitionResult, Project } from '@/types'
 import { toast } from '@/lib/toast'
 import { fmtDms } from '@/lib/geo'
 import { formatDayOfYear } from '@/lib/sky/weather'
@@ -31,6 +34,10 @@ const id = computed(() => String(route.params.id))
 const project = computed(() => store.byId(id.value))
 const isServiceArea = computed(() => id.value === SERVICE_AREA_ID)
 const drawingConfirmed = ref(false)
+const feasibilityOpen = ref(false)
+const siteDesignOpen = ref(false)
+const siteSourcesOpen = ref(false)
+const siteFeasibility = shallowRef<{ project: Project; facilities: EnergyFacility[] }>()
 const roofPanels = computed(() => facilities.value.filter((item) => item.kind === 'pv' && item.zoneId === 'A-BUILDING'))
 const roofCapacity = computed(() => roofPanels.value.reduce((sum, item) => sum + (item.capacityKw ?? 0), 0))
 
@@ -122,8 +129,21 @@ const container = ref<HTMLDivElement>()
 const sceneRef = shallowRef<TerrainScene | null>(null)
 const layerRef = shallowRef<EnergyLayer | null>(null)
 const parkLayerRef = shallowRef<ParkLayer | null>(null)
+let serviceAreaLayer: ServiceAreaLayer | undefined
 const editorRef = shallowRef<ObjectEditor | null>(null)
 const selection = ref<EditorSelection | null>(null)
+const selectedEquipment = computed(() => {
+  if (!selection.value || selection.value.type === 'building') return null
+  const facility = facilities.value.find((item) => item.id === selection.value?.id)
+  if (!facility) return null
+  return {
+    facility,
+    model: equipmentModel(facility, zones.value.find((zone) => zone.id === facility.zoneId)?.kind),
+  }
+})
+const selectionLabels = { building: '园区建筑', pv: '光伏组件', charger: '充电桩', storage: '储能柜' }
+const mountingLabels = { ground: '地面支架', roof: '屋顶支架', canopy: '车棚安装' }
+
 const webglError = ref('')
 
 const day = ref(172)
@@ -131,17 +151,22 @@ const time = ref(15.2)
 const stats = ref<SceneStats>({ fps: 0, triangles: 0, calls: 0, metersPerPixel: 10, headingDeg: 0 })
 const pick = ref<ScenePick | null>(null)
 const sun = ref({ elevation: 0, azimuth: 0 })
+const sceneMode = ref<'2d' | '3d'>(isServiceArea.value ? '2d' : '3d')
 const viewPreset = ref<CameraPreset | null>('drone')
 
 /** 实际卫星底图 */
 const imageryOn = ref(false)
 const imageryState = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
 const imageryProgress = ref(0)
+const imageryZoom = ref<number>()
+const downloadedImagery = ref(false)
+const showConcept = ref(!isServiceArea.value)
+let imageryRequest: AbortController | undefined
 
 /** 场景图层显隐 */
 const showBuildings = ref(true)
 const showMarker = ref(!isServiceArea.value)
-const contoursOn = ref(true)
+const contoursOn = ref(!isServiceArea.value)
 const terrainShadowsOn = ref(true)
 
 /** 环境设置 */
@@ -191,12 +216,16 @@ onMounted(() => {
       },
     })
     sceneRef.value = scene
+    scene.overlayRoot.visible = showConcept.value
+    if (isServiceArea.value) serviceAreaLayer = new ServiceAreaLayer(scene)
     scene.setDate(day.value, time.value)
     scene.setContours(contoursOn.value)
     scene.setExaggeration(exaggeration.value)
     scene.setAutoRotate(autoRotate.value)
     // 光储充站址约 1 km 量级，直接聚焦到站址中心
-    scene.focusLonLat(p.center[0], p.center[1], isServiceArea.value ? 285 : 1100, false)
+    if (isServiceArea.value) scene.setCameraPreset('drone', false)
+    else scene.focusLonLat(p.center[0], p.center[1], 1100, false)
+    scene.setPlanView(sceneMode.value === '2d')
 
     // 园区建筑物先于设施创建，提供屋面高程
     const park = new ParkLayer(scene)
@@ -233,6 +262,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  imageryRequest?.abort()
   window.removeEventListener('resize', onWindowResize)
   const editor = editorRef.value
   editorRef.value = null
@@ -243,6 +273,8 @@ onBeforeUnmount(() => {
   const park = parkLayerRef.value
   parkLayerRef.value = null
   park?.dispose()
+  serviceAreaLayer?.dispose()
+  serviceAreaLayer = undefined
   const scene = sceneRef.value
   sceneRef.value = null
   try {
@@ -293,14 +325,23 @@ function onSunInput() {
 }
 
 function setView(preset: CameraPreset) {
+  setSceneMode('3d')
   viewPreset.value = preset
-  sceneRef.value?.setCameraPreset(preset)
+  sceneRef.value?.setCameraPreset(preset, true, isServiceArea.value && preset === 'top' ? 1.68 : 1)
+}
+
+function setSceneMode(mode: '2d' | '3d') {
+  if (sceneMode.value === mode) return
+  sceneMode.value = mode
+  autoRotate.value = false
+  sceneRef.value?.setPlanView(mode === '2d')
 }
 
 function focusZone(zoneId: string) {
   const zone = zones.value.find((z) => z.id === zoneId)
   if (!zone) return
-  sceneRef.value?.focusLonLat(zone.center[0], zone.center[1], isServiceArea.value ? (zone.kind === 'ground' ? 58 : 105) : 300, !isServiceArea.value)
+  sceneRef.value?.focusLonLat(zone.center[0], zone.center[1], isServiceArea.value ? (zone.kind === 'ground' ? 58 : 105) : 300,
+    !isServiceArea.value, isServiceArea.value && zone.kind === 'roof')
 }
 
 /** 从场景树定位建筑物：选中并飞至其位置 */
@@ -319,7 +360,7 @@ function focusBuilding(buildingId: string) {
     zoneId: info.zoneId,
   }
   const span = Math.max(info.widthM, info.depthM, info.heightM * 2)
-  sceneRef.value?.focusLonLat(info.lon, info.lat, Math.max(60, span * 2.2))
+  sceneRef.value?.focusLonLat(info.lon, info.lat, Math.max(60, span * 2.2), true, isServiceArea.value)
 }
 
 /** 选中信息卡「定位查看」：相机飞至当前选中实体 */
@@ -338,7 +379,14 @@ function locateSelection() {
 function focusSite() {
   const p = project.value
   if (!p) return
-  sceneRef.value?.focusLonLat(p.center[0], p.center[1], isServiceArea.value ? 255 : 1100, !isServiceArea.value)
+  if (sceneMode.value === '2d') sceneRef.value?.fitPlanView()
+  else if (isServiceArea.value) setView('top')
+  else sceneRef.value?.focusLonLat(p.center[0], p.center[1], 1100)
+}
+
+function toggleConcept() {
+  showConcept.value = !showConcept.value
+  if (sceneRef.value) sceneRef.value.overlayRoot.visible = showConcept.value
 }
 
 /* ============================================================
@@ -381,17 +429,27 @@ async function loadSatellite(force = false) {
   }
   imageryState.value = 'loading'
   imageryProgress.value = 0
+  imageryRequest?.abort()
+  const request = imageryRequest = new AbortController()
   try {
-    const ok = await scene.showExtentImagery(p.extent, (loaded, total) => {
-      imageryProgress.value = total ? Math.round((loaded / total) * 100) : 0
-    })
-    imageryState.value = ok ? 'ready' : 'failed'
-    imageryOn.value = ok
+    const useDownloaded = isServiceArea.value && (Object.keys(SERVICE_AREA_EXTENT) as (keyof typeof SERVICE_AREA_EXTENT)[])
+      .every((key) => Math.abs(p.extent[key] - SERVICE_AREA_EXTENT[key]) < 1e-8)
+    const localOk = useDownloaded && await scene.showDownloadedImagery(`${SERVICE_AREA_IMAGERY}?v=1`, request.signal)
+    if (request.signal.aborted) return
+    const ok = localOk || await scene.showExtentImagery(p.extent, (loaded, total) => {
+      if (!request.signal.aborted) imageryProgress.value = total ? Math.round((loaded / total) * 100) : 0
+    }, { detailedSatellite: isServiceArea.value, signal: request.signal })
+    if (request.signal.aborted) return
+    imageryState.value = ok || scene.hasImagery ? 'ready' : 'failed'
+    if (ok || !scene.hasImagery) imageryOn.value = ok
+    if (ok) downloadedImagery.value = localOk
+    imageryZoom.value = scene.imageryZoom
     if (ok) toast('卫星影像底图已加载', 'ok')
-    else toast('卫星影像不可用，已回退地形配色', 'warn')
+    else toast(scene.hasImagery ? '卫星影像更新失败，已保留原底图' : '卫星影像不可用，已回退地形配色', 'warn')
   } catch {
-    imageryState.value = 'failed'
-    imageryOn.value = false
+    if (request.signal.aborted) return
+    imageryState.value = scene.hasImagery ? 'ready' : 'failed'
+    if (!scene.hasImagery) imageryOn.value = false
   }
 }
 
@@ -459,47 +517,6 @@ function toggleAutoRotate() {
 }
 
 /* —— 多源数据导入 —— */
-interface DatasetImportPayload {
-  kind: EnergyEnvKind
-  name: string
-  resolution: string
-  coverage: string
-  note?: string
-  confidence: number
-  files: File[]
-}
-
-const importOpen = ref(false)
-
-function onImportDataset(payload: DatasetImportPayload) {
-  const p = project.value
-  if (!p) return
-  ne.importDataset(p, {
-    kind: payload.kind,
-    name: payload.name,
-    resolution: payload.resolution,
-    coverage: payload.coverage,
-    note: payload.note,
-    confidence: payload.confidence,
-  })
-  if (payload.kind === 'drawing') {
-    const file = payload.files.find((item) => /\.(pdf|dwg)$/i.test(item.name))
-    if (file) {
-      store.addDrawing({
-        projectId: p.id,
-        name: payload.name,
-        originalName: file.name,
-        format: file.name.toLowerCase().endsWith('.dwg') ? 'dwg' : 'pdf',
-        sizeBytes: file.size,
-        category: '新能源总图',
-        file,
-      })
-    }
-  }
-  importOpen.value = false
-  toast(`已导入数据源：${payload.name}`, 'ok')
-}
-
 /* ============================================================
  *  业务动作
  * ============================================================ */
@@ -586,6 +603,7 @@ function exportScheme() {
         charger: current.facilities.filter((f) => f.kind === 'charger').length,
       },
       facilities: current.facilities.map((f) => ({
+        model: equipmentModel(f, zones.value.find((zone) => zone.id === f.zoneId)?.kind),
         kind: f.kind,
         name: f.name,
         lon: Number(f.lon.toFixed(6)),
@@ -707,14 +725,18 @@ function pct(value: number, digits = 0) {
         </div>
 
         <div class="ne-head__actions">
-          <button class="btn btn--primary btn--sm" type="button" :disabled="analyzing" @click="runAnalysis">
-            {{ analyzing ? `识别中 ${Math.round(progress)}%` : '环境识别' }}
-          </button>
-          <button class="btn btn--ghost btn--sm" type="button" @click="generateSchemes">生成方案</button>
-          <button class="btn btn--ghost btn--sm" type="button" @click="drawingConfirmed = false; recognitionOpen = true">{{ isServiceArea ? "DWG 识别建模" : "图纸识别" }}</button>
+          <button v-if="!isServiceArea" class="btn btn--ghost btn--sm" type="button" @click="recognitionOpen = true">图纸识别</button>
+          <button class="btn btn--ghost btn--sm" type="button" @click="siteSourcesOpen = false; siteDesignOpen = true">底图设计</button>
+          <button class="btn btn--ghost btn--sm" type="button" :disabled="!scheme" @click="feasibilityOpen = true">光伏可研</button>
           <button class="btn btn--ghost btn--sm" type="button" @click="exportScheme">导出</button>
         </div>
       </header>
+      <SiteDesignDialog v-if="siteDesignOpen && project" :project="project" :legacy-zones="zones" :show-sources="siteSourcesOpen" @close="siteDesignOpen = false"
+        @feasibility="(siteProject, siteFacilities) => siteFeasibility = { project: siteProject, facilities: siteFacilities }" />
+      <PvFeasibilityDialog v-if="siteFeasibility" :project="siteFeasibility.project" scheme-id="site-design"
+        :facilities="siteFeasibility.facilities" :zones="[]" @close="siteFeasibility = undefined" />
+      <PvFeasibilityDialog v-if="feasibilityOpen && project && scheme" :key="`${project.id}/${scheme.id}`"
+        :project="project" :scheme-id="scheme.id" :facilities="facilities" :zones="zones" @close="feasibilityOpen = false" />
 
       <!-- 左侧：按场景 / 数据 / 区域 / 图纸分组 -->
       <aside class="ne-left scroll-thin" :class="{ 'is-open': leftOpen }">
@@ -746,6 +768,8 @@ function pct(value: number, digits = 0) {
           :state="treeState"
           :imagery-status="imageryState"
           :imagery-progress="imageryProgress"
+          :imagery-zoom="isServiceArea ? imageryZoom : undefined"
+          :imagery-detail="downloadedImagery ? SERVICE_AREA_IMAGERY_DETAIL : undefined"
           @toggle="onTreeToggle"
           @toggle-zone="toggleZone"
           @focus="focusZone"
@@ -834,8 +858,8 @@ function pct(value: number, digits = 0) {
           <div class="ne-section__head">
             <span class="mono">环境数据源</span>
             <span class="ne-head-tools">
-              <span class="ne-section__meta mono">{{ record.datasets.length }} 源</span>
-              <button class="ne-link mono" type="button" @click="importOpen = true">+ 导入</button>
+              <span class="ne-section__meta mono">{{ record.datasets.length }} 条旧记录</span>
+              <button class="ne-link mono" type="button" @click="siteSourcesOpen = true; siteDesignOpen = true">+ 多源导入</button>
             </span>
           </div>
           <div class="ne-datasets">
@@ -845,18 +869,10 @@ function pct(value: number, digits = 0) {
                 <span class="ne-dataset__name">{{ dataset.name }}</span>
                 <span class="ne-dataset__meta mono">{{ dataset.resolution }} · {{ dataset.coverage }}</span>
               </div>
-              <span
-                class="ne-dataset__state mono"
-                :class="{
-                  'is-ready': dataset.status === 'done',
-                  'is-busy': dataset.status === 'analyzing',
-                }"
-              >
-                {{ dataset.status === 'done' ? `${Math.round(dataset.confidence * 100)}%` : dataset.status === 'analyzing' ? '解析' : '就绪' }}
-              </span>
+              <span class="ne-dataset__state mono">未配准</span>
             </div>
           </div>
-          <p class="ne-hint mono">支持导入卫星影像、无人机航拍、地面点云、DEM 与设计图纸，融合识别建筑轮廓、坡度与遮挡</p>
+          <p class="ne-hint mono">在底图设计中导入卫星图、航拍正射图、地面测绘或 DXF，复核并发布建筑、障碍物和车位。</p>
         </section>
           </template>
 
@@ -947,8 +963,6 @@ function pct(value: number, digits = 0) {
           </div>
           <div class="ne-grid2">
             <label class="ne-field" v-for="field in [
-              { key: 'panelWidthM', name: '组件宽度 m', initial: 2.278, min: 0.5, max: 4 },
-              { key: 'panelDepthM', name: '组件深度 m', initial: 1.134, min: 0.5, max: 3 },
               { key: 'roofSetbackM', name: '屋面退让 m', initial: 2, min: 0.5, max: 8 },
             ] as const" :key="field.key">
               <span>{{ field.name }}</span>
@@ -971,6 +985,17 @@ function pct(value: number, digits = 0) {
           <div class="ne-section__head">
             <span class="mono">设计约束</span>
             <span class="ne-section__meta mono">{{ enabledZones.length }} 区域可布置</span>
+          </div>
+          <div class="ne-grid2">
+            <label class="ne-field" v-for="field in [
+              { key: 'panelWidthM', name: '组件宽度 m', initial: PV_WIDTH_M, min: 0.5, max: 4 },
+              { key: 'panelDepthM', name: '组件深度 m', initial: PV_DEPTH_M, min: 0.5, max: 3 },
+            ] as const" :key="field.key">
+              <span>{{ field.name }}</span>
+              <input class="input" type="number" :min="field.min" :max="field.max" step="0.001"
+                :value="constraints?.[field.key] ?? field.initial"
+                @change="patchConstraint(field.key, Math.max(field.min, Math.min(field.max, Number(($event.target as HTMLInputElement).value))))" />
+            </label>
           </div>
           <div class="ne-ctrl">
             <div class="ne-ctrl__head"><span>组件倾角</span><span class="mono">{{ constraints?.tiltDeg }}°</span></div>
@@ -1092,6 +1117,7 @@ function pct(value: number, digits = 0) {
       <div class="ne-toolbar">
         <div class="ne-toolbar__group ne-toolbar__group--layers">
           <button class="ne-tool" :class="{ 'is-on': imageryOn }" type="button" @click="toggleImagery">卫星</button>
+          <button v-if="isServiceArea" class="ne-tool" :class="{ 'is-on': showConcept }" type="button" :aria-pressed="showConcept" @click="toggleConcept">概念模型</button>
           <button class="ne-tool" :class="{ 'is-on': showBuildings }" type="button" @click="onTreeToggle('buildings')">建筑</button>
           <button class="ne-tool" :class="{ 'is-on': visible.zones }" type="button" @click="visible.zones = !visible.zones">区域</button>
           <button class="ne-tool" :class="{ 'is-on': visible.pv }" type="button" @click="visible.pv = !visible.pv">光伏</button>
@@ -1100,10 +1126,14 @@ function pct(value: number, digits = 0) {
           <button class="ne-tool" :class="{ 'is-on': visible.shadows }" type="button" @click="visible.shadows = !visible.shadows; layerRef?.updateShadows()">阴影</button>
         </div>
         <div class="ne-toolbar__group">
+          <button class="ne-tool" :class="{ 'is-on': sceneMode === '2d' }" :aria-pressed="sceneMode === '2d'" type="button" @click="setSceneMode('2d')">2D</button>
+          <button class="ne-tool" :class="{ 'is-on': sceneMode === '3d' }" :aria-pressed="sceneMode === '3d'" type="button" @click="setSceneMode('3d')">3D</button>
           <button class="ne-tool" type="button" @click="focusSite">总图</button>
-          <button class="ne-tool" :class="{ 'is-on': viewPreset === 'overview' }" type="button" @click="setView('overview')">全景</button>
-          <button class="ne-tool" :class="{ 'is-on': viewPreset === 'drone' }" type="button" @click="setView('drone')">无人机</button>
-          <button class="ne-tool" :class="{ 'is-on': viewPreset === 'top' }" type="button" @click="setView('top')">俯视</button>
+          <template v-if="sceneMode === '3d'">
+            <button class="ne-tool" :class="{ 'is-on': viewPreset === 'overview' }" type="button" @click="setView('overview')">全景</button>
+            <button class="ne-tool" :class="{ 'is-on': viewPreset === 'drone' }" type="button" @click="setView('drone')">无人机</button>
+            <button class="ne-tool" :class="{ 'is-on': viewPreset === 'top' }" type="button" @click="setView('top')">俯视</button>
+          </template>
         </div>
         <div class="ne-toolbar__sun">
           <span class="mono">{{ dayLabel }} {{ timeLabel }}</span>
@@ -1128,23 +1158,48 @@ function pct(value: number, digits = 0) {
         <span><i class="dot dot--storage" />储能柜 ×{{ facilityCount.storage }}</span>
         <span><i class="dot dot--charger" />充电桩 ×{{ facilityCount.charger }}</span>
         <span v-if="facilityCount.recognized">图纸识别 {{ facilityCount.recognized }}</span>
-        <span class="ne-legend__img">{{ imageryOn ? '卫星影像' : '演示地形' }}</span>
-        <span class="ne-legend__hint">点击建筑 / 光伏可拖动</span>
+        <span class="ne-legend__img">{{ imageryOn ? (downloadedImagery ? '阳澄湖服务区 · 本地高清影像' : isServiceArea && imageryZoom !== undefined ? `卫星影像 · Z${imageryZoom}` : '卫星影像') : '演示地形' }}</span>
+        <a v-if="isServiceArea && imageryOn" class="ne-legend__hint" href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9" target="_blank" rel="noopener noreferrer">Esri World Imagery</a>
+        <span v-if="isServiceArea && showConcept" class="ne-legend__hint">概念模型 · 样例布局</span>
+        <span v-if="showConcept" class="ne-legend__hint">点击建筑 / 光伏可拖动</span>
       </div>
 
       <!-- 选中实体信息 -->
-      <div v-if="selection" class="ne-selected">
+      <div v-if="selection && (selection.type === 'building' || selectedEquipment)" class="ne-selected">
         <div class="ne-selected__head">
-          <span class="mono">{{ selection.type === 'building' ? 'PARK BUILDING' : 'PV MODULE' }}</span>
+          <span class="mono">{{ selectionLabels[selection.type] }}</span>
           <button class="ne-selected__close" type="button" @click="editorRef?.clearSelection()">×</button>
         </div>
         <strong class="ne-selected__name">{{ selection.name }}</strong>
         <span class="ne-selected__coord mono">
           {{ selection.lon.toFixed(6) }}, {{ selection.lat.toFixed(6) }}
         </span>
+        <dl v-if="selectedEquipment" class="ne-selected__spec">
+          <dt>设备型号</dt><dd>{{ selectedEquipment.model.code }}</dd>
+          <dt>宽 × 深 × 高</dt>
+          <dd>{{ selectedEquipment.model.widthM }} × {{ selectedEquipment.model.depthM }} × {{ selectedEquipment.model.heightM }} m</dd>
+          <template v-if="selectedEquipment.model.mounting">
+            <dt>安装方式</dt><dd>{{ mountingLabels[selectedEquipment.model.mounting] }}</dd>
+          </template>
+          <template v-if="selectedEquipment.facility.tiltDeg != null">
+            <dt>安装倾角</dt><dd>{{ selectedEquipment.facility.tiltDeg }}°</dd>
+          </template>
+          <template v-if="selectedEquipment.facility.capacityKw != null">
+            <dt>单板额定功率</dt><dd>{{ selectedEquipment.facility.capacityKw }} kWp</dd>
+          </template>
+          <template v-if="selectedEquipment.facility.powerKw != null">
+            <dt>额定功率</dt><dd>{{ Number(selectedEquipment.facility.powerKw.toFixed(1)) }} kW</dd>
+          </template>
+          <template v-if="selectedEquipment.facility.energyKwh != null">
+            <dt>储能容量</dt><dd>{{ selectedEquipment.facility.energyKwh }} kWh</dd>
+          </template>
+          <template v-if="selectedEquipment.model.connectorCount != null">
+            <dt>枪口数</dt><dd>{{ selectedEquipment.model.connectorCount }}</dd>
+          </template>
+        </dl>
         <div class="ne-selected__foot">
           <button class="ne-selected__locate" type="button" @click="locateSelection">定位查看</button>
-          <span class="ne-selected__hint">拖动可调整位置 · Esc 取消</span>
+          <span class="ne-selected__hint">{{ selection.type === 'building' || selection.type === 'pv' ? '拖动可调整位置 · Esc 取消' : 'Esc 取消' }}</span>
         </div>
       </div>
 
@@ -1212,13 +1267,6 @@ function pct(value: number, digits = 0) {
       @apply="onRecognitionApply"
     />
 
-    <MultiSourceImportDialog
-      v-if="project"
-      :open="importOpen"
-      :project-name="project.name"
-      @close="importOpen = false"
-      @import="onImportDataset"
-    />
   </div>
 </template>
 
@@ -1938,6 +1986,16 @@ function pct(value: number, digits = 0) {
   font-size: 9px;
   line-height: 1.6;
   color: var(--muted);
+}
+.ne-selected__spec {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 4px 0;
+  font-size: 12px;
+}
+.ne-selected__spec dd {
+  margin: 0;
 }
 .ne-selected__foot {
   display: flex;

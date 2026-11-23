@@ -1,4 +1,4 @@
-import { SERVICE_AREA_ID } from './serviceArea'
+import { SERVICE_AREA_ID, SERVICE_AREA_LAYOUT } from './serviceArea'
 import { clamp, extentHeightKm, extentWidthKm } from '@/lib/geo'
 import { localToLonLat, lonLatToLocal, mulberry32 } from './engine'
 import type { EnergyZone, Project } from '@/types'
@@ -96,7 +96,15 @@ export function buildParkBuildings(
     })
   }
 
-  if (project.id === SERVICE_AREA_ID) return buildings
+  if (project.id === SERVICE_AREA_ID) {
+    const hall = SERVICE_AREA_LAYOUT.southHall
+    const id = 'bld-service-area-south'
+    const [lon, lat] = localToLonLat(project, hall.x, hall.z)
+    const [dLon, dLat] = auxOffsets[id] ?? [0, 0]
+    buildings.push({ id, name: '南区服务大厅', kind: 'office', center: [lon + dLon, lat + dLat],
+      widthM: hall.width, depthM: hall.depth, heightM: hall.height, floors: 2, rotationDeg: 0 })
+    return buildings
+  }
 
   const widthM = Math.max(200, extentWidthKm(project.extent) * 1000)
   const heightM = Math.max(200, extentHeightKm(project.extent) * 1000)

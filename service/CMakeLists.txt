@@ -8,15 +8,21 @@ add_library(geoforge_service_core STATIC
   workspace.cpp
   api.cpp)
 target_include_directories(geoforge_service_core
-  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+  PRIVATE ${PROJECT_SOURCE_DIR}/sdk/include)
 target_link_libraries(geoforge_service_core
   PUBLIC
     geoforge::pipeline
     geoforge::job
     httplib::httplib
     nlohmann_json::nlohmann_json)
+if(TARGET GDAL::GDAL)
+  target_link_libraries(geoforge_service_core PRIVATE GDAL::GDAL)
+  target_compile_definitions(geoforge_service_core PRIVATE GEOFORGE_DESIGN_GDAL)
+endif()
 
 add_executable(geoforge-service main.cpp)
+target_include_directories(geoforge-service PRIVATE ${PROJECT_SOURCE_DIR}/sdk/include)
 target_link_libraries(geoforge-service
   PRIVATE
     geoforge_service_core

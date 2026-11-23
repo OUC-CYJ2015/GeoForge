@@ -66,6 +66,13 @@ $ws = Join-Path $root $Workspace
 if (-not (Test-Path $ws)) { New-Item -ItemType Directory -Force -Path $ws | Out-Null }
 
 # ---- 5. launch ----
+$vcpkgShare = Join-Path $root 'vcpkg_installed\x64-windows\share'
+if (-not $env:PROJ_DATA -and (Test-Path (Join-Path $vcpkgShare 'proj\proj.db'))) {
+    $env:PROJ_DATA = Join-Path $vcpkgShare 'proj'
+}
+if (-not $env:GDAL_DATA -and (Test-Path (Join-Path $vcpkgShare 'gdal'))) {
+    $env:GDAL_DATA = Join-Path $vcpkgShare 'gdal'
+}
 Write-Host ""
 Write-Host "========================================" -ForegroundColor DarkGray
 Write-Host "  GeoForge Service starting" -ForegroundColor Green

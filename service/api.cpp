@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -18,6 +19,13 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#ifdef GEOFORGE_DESIGN_GDAL
+#include <gdal_priv.h>
+#include <gdal_utils.h>
+#include <gdalwarper.h>
+#include <ogrsf_frmts.h>
+#include <cpl_vsi.h>
+#endif
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -60,6 +68,31 @@ std::string readFile(const fs::path& p) {
     oss << f.rdbuf();
     return oss.str();
 }
+
+#ifdef GEOFORGE_DESIGN_GDAL
+void collectDesignGeometry(const OGRGeometry& geometry, const json& info, json& entities) {
+    const auto type = wkbFlatten(geometry.getGeometryType());
+    if (type == wkbPolygon) {
+        const auto* polygon = geometry.toPolygon();
+        if (const auto* ring = polygon->getExteriorRing()) collectDesignGeometry(*ring, info, entities);
+        for (int i = 0; i < polygon->getNumInteriorRings(); ++i) {
+            collectDesignGeometry(*polygon->getInteriorRing(i), info, entities);
+        }
+    } else if (type == wkbLineString || type == wkbLinearRing) {
+        const auto* line = geometry.toLineString();
+        if (line->getNumPoints() > 10000 || entities.size() >= 20000) return;
+        auto entity = info;
+        entity["points"] = json::array();
+        for (int i = 0; i < line->getNumPoints(); ++i) {
+            entity["points"].push_back({line->getX(i), line->getY(i), line->getZ(i)});
+        }
+        entity["hasZ"] = line->Is3D() != 0;
+        entities.push_back(std::move(entity));
+    } else if (OGR_GT_IsSubClassOf(type, wkbGeometryCollection)) {
+        for (const auto* part : *geometry.toGeometryCollection()) collectDesignGeometry(*part, info, entities);
+    }
+}
+#endif
 
 const char* contentTypeOf(const std::string& ext) {
     if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
@@ -181,6 +214,250 @@ bool pumpEvents(SseState& st, httplib::DataSink& sink) {
 } // namespace
 
 void registerProjectRoutes(httplib::Server& svr, WorkspaceRegistry& registry) {
+    const auto designMutex = std::make_shared<std::mutex>();
+    const auto designRoute = R"(/api/v1/solar-designs/([a-z0-9_-]{1,64}))";
+    svr.Get("/api/v1/solar-designs", [&registry, designMutex](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        std::lock_guard<std::mutex> guard(*designMutex);
+        auto list = json::array();
+        const auto folder = fs::path(rt->store().root()) / ".solar-designs";
+        std::error_code ec;
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            const auto path = it->path();
+            if (path.extension() != ".json" || !isValidProjectId(path.stem().string())) continue;
+            const auto saved = json::parse(readFile(path), nullptr, false);
+            if (!saved.is_object() || !saved.contains("revision") || !saved.contains("design") || !saved["design"].is_object()) continue;
+            const auto& design = saved["design"];
+            list.push_back({{"id", path.stem().string()}, {"revision", saved["revision"]},
+                {"name", design.contains("name") && design["name"].is_string() ? design["name"] : json(path.stem().string())},
+                {"projectId", design.contains("projectId") && design["projectId"].is_string() ? design["projectId"] : json(path.stem().string())}});
+        }
+        res.set_header("Cache-Control", "no-store");
+        sendJson(res, 200, {{"designs", std::move(list)}});
+    });
+    svr.Get(designRoute, [&registry, designMutex](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        std::lock_guard<std::mutex> guard(*designMutex);
+        const auto path = fs::path(rt->store().root()) / ".solar-designs" / (req.matches[1].str() + ".json");
+        const auto saved = readFile(path);
+        if (saved.empty()) { sendErr(res, 404, "NOT_FOUND", "尚未保存底图设计"); return; }
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(saved, "application/json; charset=utf-8");
+    });
+    svr.Get(R"(/api/v1/solar-designs/([a-z0-9_-]{1,64})/features)", [&registry, designMutex](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        std::lock_guard<std::mutex> guard(*designMutex);
+        const auto path = fs::path(rt->store().root()) / ".solar-designs" / (req.matches[1].str() + ".json");
+        const auto saved = json::parse(readFile(path), nullptr, false);
+        if (!saved.is_object() || !saved.contains("design") || !saved["design"].is_object() ||
+            !saved["design"].contains("publishedFeatures") || !saved["design"]["publishedFeatures"].is_object()) {
+            sendErr(res, 404, "NOT_FOUND", "设计尚未发布场地要素"); return;
+        }
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(saved["design"]["publishedFeatures"].dump(), "application/geo+json");
+    });
+    svr.Put(designRoute, [&registry, designMutex](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        if (req.body.size() > 20 * 1024 * 1024) { sendErr(res, 413, "TOO_LARGE", "方案超过 20 MB"); return; }
+        auto draft = json::parse(req.body, nullptr, false);
+        if (!draft.is_object() || !draft.contains("revision") || !draft["revision"].is_number_unsigned() ||
+            !draft.contains("design") || !draft["design"].is_object()) {
+            sendErr(res, 400, "BAD_DESIGN", "方案格式无效"); return;
+        }
+        std::lock_guard<std::mutex> guard(*designMutex);
+        try {
+            const auto folder = fs::path(rt->store().root()) / ".solar-designs";
+            const auto path = folder / (req.matches[1].str() + ".json");
+            const auto temp = folder / (req.matches[1].str() + ".tmp");
+            const auto existing = readFile(path);
+            const auto revision = existing.empty() ? uint64_t{0} : json::parse(existing).at("revision").get<uint64_t>();
+            if (draft["revision"].get<uint64_t>() != revision) {
+                sendErr(res, 409, "REVISION_CONFLICT", "方案已在其他会话更新，请重新打开"); return;
+            }
+            draft["revision"] = revision + 1;
+            fs::create_directories(folder);
+            {
+                std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+                out << draft.dump();
+                out.close();
+                if (!out) { sendErr(res, 500, "WRITE_FAILED", "写入方案失败"); return; }
+            }
+            fs::rename(temp, path);
+            sendJson(res, 200, {{"ok", true}, {"revision", revision + 1}});
+        } catch (const std::exception&) {
+            sendErr(res, 500, "SAVE_FAILED", "保存方案失败");
+        }
+    });
+    svr.Get(R"(/api/v1/solar-designs/([a-z0-9_-]{1,64})/sources/([0-9]{1,5}))",
+            [&registry, designMutex](const httplib::Request& req, httplib::Response& res) {
+        auto* rt = workspaceOf(registry, req, res);
+        if (!rt) return;
+        std::lock_guard<std::mutex> guard(*designMutex);
+        const auto path = fs::path(rt->store().root()) / ".solar-designs" / (req.matches[1].str() + ".json");
+        const auto saved = json::parse(readFile(path), nullptr, false);
+        const auto index = static_cast<size_t>(std::stoul(req.matches[2].str()));
+        if (saved.is_object() && saved.contains("design") && saved["design"].is_object() &&
+            saved["design"].contains("sources") && saved["design"]["sources"].is_array()) {
+            const auto& sources = saved["design"]["sources"];
+            if (index < sources.size() && sources[index].is_object() && sources[index].contains("data") && sources[index]["data"].is_string()) {
+                const auto encoded = sources[index]["data"].get<std::string>();
+                const auto marker = encoded.find(";base64,");
+                if (marker != std::string::npos) {
+                    const auto bytes = base64Decode(encoded.substr(marker + 8));
+                    res.set_header("X-Content-Type-Options", "nosniff");
+                    res.set_header("Content-Disposition", "attachment");
+                    res.set_header("Cache-Control", "no-store");
+                    res.set_content(std::string(bytes.begin(), bytes.end()), "application/octet-stream");
+                    return;
+                }
+            }
+        }
+        sendErr(res, 404, "NOT_FOUND", "源文件不存在");
+    });
+    svr.Post("/api/v1/solar-designs/project-points", [&registry](const httplib::Request& req, httplib::Response& res) {
+        if (!workspaceOf(registry, req, res)) return;
+#ifdef GEOFORGE_DESIGN_GDAL
+        auto input = json::parse(req.body, nullptr, false);
+        if (!input.is_object() || !input.contains("epsg") || !input["epsg"].is_number_integer() ||
+            !input.contains("points") || !input["points"].is_array() || input["points"].size() > 100000 ||
+            input["epsg"] < 1 || input["epsg"] > 999999) {
+            sendErr(res, 400, "BAD_POINTS", "坐标转换输入无效"); return;
+        }
+        OGRSpatialReference source, target;
+        if (source.importFromEPSG(input["epsg"].get<int>()) != OGRERR_NONE || target.importFromEPSG(4326) != OGRERR_NONE) {
+            sendErr(res, 400, "BAD_CRS", "无法读取指定 EPSG"); return;
+        }
+        source.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+        target.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+        std::unique_ptr<OGRCoordinateTransformation, decltype(&OGRCoordinateTransformation::DestroyCT)>
+            transform(OGRCreateCoordinateTransformation(&source, &target), &OGRCoordinateTransformation::DestroyCT);
+        auto points = json::array();
+        for (const auto& point : input["points"]) {
+            if (!point.is_array() || point.size() != 2 || !point[0].is_number() || !point[1].is_number()) {
+                sendErr(res, 400, "BAD_POINTS", "测绘点须包含 X、Y 数值"); return;
+            }
+            double x = point[0].get<double>(), y = point[1].get<double>();
+            if (!transform || !transform->Transform(1, &x, &y) || !std::isfinite(x) || !std::isfinite(y)) {
+                sendErr(res, 422, "BAD_CRS", "无法转换测绘坐标"); return;
+            }
+            points.push_back({x, y});
+        }
+        sendJson(res, 200, {{"points", std::move(points)}});
+#else
+        sendErr(res, 501, "GDAL_UNAVAILABLE", "此服务构建未启用 GDAL");
+#endif
+    });
+    svr.Post("/api/v1/solar-designs/import-geotiff", [&registry, designMutex](const httplib::Request& req, httplib::Response& res) {
+        if (!workspaceOf(registry, req, res)) return;
+#ifdef GEOFORGE_DESIGN_GDAL
+        if (req.body.empty() || req.body.size() > 8 * 1024 * 1024) {
+            sendErr(res, 400, "BAD_RASTER", "GeoTIFF 文件必须在 8 MB 以内"); return;
+        }
+        std::lock_guard<std::mutex> guard(*designMutex);
+        GDALAllRegister();
+        const char* path = "/vsimem/geoforge-source.tif";
+        const char* png = "/vsimem/geoforge-source.png";
+        auto* file = VSIFileFromMemBuffer(path, reinterpret_cast<GByte*>(const_cast<char*>(req.body.data())), req.body.size(), FALSE);
+        if (!file) { sendErr(res, 500, "IMPORT_FAILED", "无法读取影像"); return; }
+        VSIFCloseL(file);
+        const char* allowed[] = {"GTiff", nullptr};
+        auto* source = GDALOpenEx(path, GDAL_OF_RASTER, allowed, nullptr, nullptr);
+        double transform[6];
+        OGRSpatialReference target;
+        char* targetWkt = nullptr;
+        target.importFromEPSG(4326);
+        target.exportToWkt(&targetWkt);
+        auto* warped = source && targetWkt && GDALGetSpatialRef(source) && GDALGetGeoTransform(source, transform) == CE_None
+            ? GDALAutoCreateWarpedVRT(source, nullptr, targetWkt, GRA_Bilinear, 0, nullptr) : nullptr;
+        CPLFree(targetWkt);
+        bool success = false;
+        if (warped && GDALGetGeoTransform(warped, transform) == CE_None) {
+            char arg0[] = "-of", arg1[] = "PNG", arg2[] = "-outsize", limit[] = "1200", automatic[] = "0";
+            const bool landscape = GDALGetRasterXSize(warped) >= GDALGetRasterYSize(warped);
+            char* args[] = {arg0, arg1, arg2, landscape ? limit : automatic, landscape ? automatic : limit, nullptr};
+            auto* options = GDALTranslateOptionsNew(args, nullptr);
+            auto* output = GDALTranslate(png, warped, options, nullptr);
+            GDALTranslateOptionsFree(options);
+            if (output) {
+                GDALClose(output);
+                vsi_l_offset size = 0;
+                auto* bytes = VSIGetMemFileBuffer(png, &size, FALSE);
+                if (bytes && size) {
+                    const auto bounds = json::array({transform[0], transform[3] + transform[5] * GDALGetRasterYSize(warped),
+                        transform[0] + transform[1] * GDALGetRasterXSize(warped), transform[3]});
+                    res.set_header("X-GeoForge-Bounds", bounds.dump());
+                    auto spatialRef = GDALGetSpatialRef(source);
+                    const auto* authority = OSRGetAuthorityName(spatialRef, nullptr);
+                    const auto* code = OSRGetAuthorityCode(spatialRef, nullptr);
+                    if (authority && code && std::string_view(authority) == "EPSG") res.set_header("X-GeoForge-Source-EPSG", code);
+                    res.set_content(reinterpret_cast<const char*>(bytes), static_cast<size_t>(size), "image/png");
+                    success = true;
+                }
+            }
+        }
+        if (warped) GDALClose(warped);
+        if (source) GDALClose(source);
+        VSIUnlink(png);
+        VSIUnlink(path);
+        if (!success) sendErr(res, 422, "BAD_RASTER", "无法读取 GeoTIFF 坐标或生成预览");
+#else
+        sendErr(res, 501, "GDAL_UNAVAILABLE", "此服务构建未启用 GDAL");
+#endif
+    });
+    svr.Post("/api/v1/solar-designs/import-dxf", [&registry, designMutex](const httplib::Request& req, httplib::Response& res) {
+        if (!workspaceOf(registry, req, res)) return;
+#ifdef GEOFORGE_DESIGN_GDAL
+        if (req.body.empty() || req.body.size() > 8 * 1024 * 1024) {
+            sendErr(res, 400, "BAD_DXF", "DXF 文件必须在 8 MB 以内"); return;
+        }
+        std::lock_guard<std::mutex> guard(*designMutex);
+        GDALAllRegister();
+        OGRSpatialReference sourceCrs;
+        OGRSpatialReference wgs84;
+        std::unique_ptr<OGRCoordinateTransformation, decltype(&OGRCoordinateTransformation::DestroyCT)>
+            transform(nullptr, OGRCoordinateTransformation::DestroyCT);
+        if (req.has_param("epsg")) {
+            const auto code = req.get_param_value("epsg");
+            if (code.empty() || code.size() > 6 || !std::all_of(code.begin(), code.end(), [](char c) { return c >= '0' && c <= '9'; }) ||
+                sourceCrs.importFromEPSG(std::stoi(code)) != OGRERR_NONE || wgs84.importFromEPSG(4326) != OGRERR_NONE) {
+                sendErr(res, 400, "BAD_CRS", "无法识别指定的 EPSG 平面坐标系"); return;
+            }
+            sourceCrs.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+            wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+            transform.reset(OGRCreateCoordinateTransformation(&sourceCrs, &wgs84));
+            if (!transform) { sendErr(res, 400, "BAD_CRS", "无法转换指定的 EPSG 坐标系"); return; }
+        }
+        const char* path = "/vsimem/geoforge-solar.dxf";
+        auto* file = VSIFileFromMemBuffer(path, reinterpret_cast<GByte*>(const_cast<char*>(req.body.data())), req.body.size(), FALSE);
+        if (!file) { sendErr(res, 500, "IMPORT_FAILED", "无法读取 DXF"); return; }
+        VSIFCloseL(file);
+        const char* allowed[] = {"DXF", nullptr};
+        auto* dataset = static_cast<GDALDataset*>(GDALOpenEx(path, GDAL_OF_VECTOR, allowed, nullptr, nullptr));
+        auto entities = json::array();
+        if (dataset) {
+            if (auto* layer = dataset->GetLayer(0)) {
+                for (auto&& feature : *layer) {
+                    if (auto* geometry = feature->GetGeometryRef()) {
+                        if (transform && geometry->transform(transform.get()) != OGRERR_NONE) continue;
+                        collectDesignGeometry(*geometry, {{"layer", feature->GetFieldAsString("Layer")},
+                            {"id", feature->GetFieldAsString("EntityHandle")}}, entities);
+                    }
+                    if (entities.size() >= 20000) break;
+                }
+            }
+            GDALClose(dataset);
+        }
+        VSIUnlink(path);
+        if (entities.empty()) { sendErr(res, 422, "EMPTY_DXF", "DXF 中没有可用的轮廓或面"); return; }
+        sendJson(res, 200, {{"entities", std::move(entities)}});
+#else
+        sendErr(res, 501, "DXF_UNAVAILABLE", "此服务构建未启用 GDAL");
+#endif
+    });
 
     svr.Get("/api/v1/capabilities", [&registry](const httplib::Request& req, httplib::Response& res) {
         auto* rt = workspaceOf(registry, req, res);

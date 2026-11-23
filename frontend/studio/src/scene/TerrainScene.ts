@@ -64,6 +64,10 @@ export class TerrainScene {
   readonly scene: THREE.Scene
   readonly camera: THREE.PerspectiveCamera
   readonly controls: OrbitControls
+  private readonly mapCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 400000)
+  private readonly mapControls: OrbitControls
+  private planView = false
+  private controlsEnabled = true
   readonly sky: WorldSky
   readonly sunClock: SunClock
 
@@ -139,6 +143,16 @@ export class TerrainScene {
     this.camera = new THREE.PerspectiveCamera(50, width / height, 5, 400000)
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
+    this.mapCamera.up.set(0, 0, -1)
+    this.mapCamera.position.set(0, 50000, 0)
+    this.mapControls = new OrbitControls(this.mapCamera, this.renderer.domElement)
+    this.mapControls.enabled = false
+    this.mapControls.enableRotate = false
+    this.mapControls.screenSpacePanning = true
+    this.mapControls.mouseButtons.LEFT = THREE.MOUSE.PAN
+    this.mapControls.touches.ONE = THREE.TOUCH.PAN
+    this.mapControls.minZoom = 0.3
+    this.mapControls.maxZoom = 150
     this.controls.enableDamping = true
     this.controls.dampingFactor = 0.075
     this.controls.minDistance = 120
@@ -348,14 +362,28 @@ export class TerrainScene {
     )
   }
 
+  async showDownloadedImagery(url: string, signal: AbortSignal): Promise<boolean> {
+    try {
+      const texture = await new THREE.TextureLoader().loadAsync(url)
+      if (this.disposed || signal.aborted) { texture.dispose(); return false }
+      this.applyImageryTexture(texture, true)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /** 按项目范围抓取卫星瓦片并拼成镶嵌图，贴合到地形上（本地链路） */
   async showExtentImagery(
     extent: Extent,
     onProgress?: (loaded: number, total: number) => void,
+    options?: { detailedSatellite: boolean; signal: AbortSignal },
   ): Promise<boolean> {
-    this.clearImagery()
-    const texture = await buildImageryMosaic({ extent, size: 2048, onProgress })
-    if (!texture || this.disposed) {
+    if (!options?.detailedSatellite) this.clearImagery()
+    const texture = await buildImageryMosaic({ extent, onProgress, signal: options?.signal,
+      size: options?.detailedSatellite ? Math.min(4096, this.renderer.capabilities.maxTextureSize) : 2048,
+      maxZoom: options?.detailedSatellite ? 19 : 15, satelliteOnly: options?.detailedSatellite })
+    if (!texture || this.disposed || options?.signal.aborted) {
       texture?.dispose()
       return false
     }
@@ -363,7 +391,8 @@ export class TerrainScene {
     return true
   }
 
-  private applyImageryTexture(texture: THREE.Texture) {
+  private applyImageryTexture(texture: THREE.Texture, unlit = false) {
+    this.imagery?.dispose()
     texture.colorSpace = THREE.SRGBColorSpace
     texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy())
     texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping
@@ -371,6 +400,11 @@ export class TerrainScene {
     this.material.uniforms.uImagery.value = texture
     this.imageryVisible = true
     this.material.uniforms.uHasImagery.value = 1
+    this.material.uniforms.uUnlitImagery.value = unlit ? 1 : 0
+  }
+
+  get imageryZoom(): number | undefined {
+    return this.imagery?.userData.zoom
   }
 
   setImageryVisible(on: boolean) {
@@ -464,7 +498,7 @@ export class TerrainScene {
   /** 拾取指定对象集合（支持 InstancedMesh，命中结果按距离排序） */
   raycastAt(clientX: number, clientY: number, objects: THREE.Object3D[]): THREE.Intersection[] {
     if (!objects.length) return []
-    this.raycaster.setFromCamera(this.ndcFromClient(clientX, clientY), this.camera)
+    this.raycaster.setFromCamera(this.ndcFromClient(clientX, clientY), this.activeCamera)
     return this.raycaster.intersectObjects(objects, true)
   }
 
@@ -474,7 +508,7 @@ export class TerrainScene {
     clientY: number,
   ): { x: number; z: number; lon: number; lat: number } | null {
     if (!this.terrainMesh) return null
-    this.raycaster.setFromCamera(this.ndcFromClient(clientX, clientY), this.camera)
+    this.raycaster.setFromCamera(this.ndcFromClient(clientX, clientY), this.activeCamera)
     const hit = this.raycaster.intersectObject(this.terrainMesh, false)[0]
     if (!hit) return null
     const { lon, lat } = this.localToLonLat(hit.point.x, hit.point.z)
@@ -483,8 +517,40 @@ export class TerrainScene {
 
   /** 拖拽实体时临时关闭相机交互 */
   setControlsEnabled(on: boolean) {
-    this.controls.enabled = on
+    this.controlsEnabled = on
+    this.controls.enabled = on && !this.planView
+    this.mapControls.enabled = on && this.planView
     if (!on) this.controls.autoRotate = false
+  }
+
+  private get activeCamera() {
+    return this.planView ? this.mapCamera : this.camera
+  }
+
+  setPlanView(on: boolean) {
+    this.planView = on
+    this.flight = null
+    this.controls.autoRotate = false
+    this.setControlsEnabled(this.controlsEnabled)
+    this.pointerDirty = true
+    if (on) this.fitPlanView()
+  }
+
+  fitPlanView() {
+    this.mapControls.target.set(0, 0, 0)
+    this.mapCamera.position.set(0, 50000, 0)
+    this.mapCamera.zoom = 1
+    this.resizePlanCamera(this.camera.aspect)
+    this.mapControls.update()
+  }
+
+  private resizePlanCamera(aspect: number) {
+    const half = Math.max(this.terrainHeight / 2, this.terrainWidth / (2 * aspect)) * 1.12
+    this.mapCamera.left = -half * aspect
+    this.mapCamera.right = half * aspect
+    this.mapCamera.top = half
+    this.mapCamera.bottom = -half
+    this.mapCamera.updateProjectionMatrix()
   }
 
   private ndcFromClient(clientX: number, clientY: number) {
@@ -686,8 +752,9 @@ export class TerrainScene {
   }
 
   /** 切换预设机位；animate 为 false 时立即跳转（首次进入场景） */
-  setCameraPreset(preset: CameraPreset, animate = true) {
+  setCameraPreset(preset: CameraPreset, animate = true, framing = 1) {
     const pose = this.cameraPose(preset)
+    pose.position.sub(pose.target).multiplyScalar(framing).add(pose.target)
     if (!animate) {
       this.flight = null
       this.camera.position.copy(pose.position)
@@ -704,11 +771,19 @@ export class TerrainScene {
   }
 
   /** 聚焦到指定经纬度（用于候选区域定位） */
-  focusLonLat(lon: number, lat: number, distance = 420, animate = true) {
+  focusLonLat(lon: number, lat: number, distance = 420, animate = true, fromNorth = false) {
     const { x, z } = this.lonLatToLocal(lon, lat)
+    if (this.planView) {
+      this.mapControls.target.set(x, 0, z)
+      this.mapCamera.position.set(x, 50000, z)
+      this.mapCamera.zoom = THREE.MathUtils.clamp((this.mapCamera.top - this.mapCamera.bottom) / distance, 0.3, 150)
+      this.mapCamera.updateProjectionMatrix()
+      this.mapControls.update()
+      return
+    }
     const ground = this.sampleGroundHeightLocal(x, z) * this.exaggeration
     const target = new THREE.Vector3(x, ground, z)
-    const position = new THREE.Vector3(x + distance * 0.42, ground + distance * 0.55, z + distance * 0.68)
+    const position = new THREE.Vector3(x + distance * 0.42, ground + distance * 0.55, z + distance * (fromNorth ? -0.68 : 0.68))
     this.controls.autoRotate = false
     if (!animate) {
       this.flight = null
@@ -790,7 +865,7 @@ export class TerrainScene {
 
   private pick() {
     if (!this.terrainMesh || !this.pointerInside) return
-    this.raycaster.setFromCamera(this.pointer, this.camera)
+    this.raycaster.setFromCamera(this.pointer, this.activeCamera)
     const hits = this.raycaster.intersectObject(this.terrainMesh, false)
     if (!hits.length) {
       this.callbacks.onPick?.(null)
@@ -811,6 +886,7 @@ export class TerrainScene {
     const height = Math.max(1, this.container.clientHeight)
     this.camera.aspect = width / height
     this.camera.updateProjectionMatrix()
+    this.resizePlanCamera(this.camera.aspect)
     this.renderer.setSize(width, height, false)
     this.sky.setSize(width, height)
   }
@@ -835,14 +911,15 @@ export class TerrainScene {
       if (t >= 1) this.flight = null
     }
 
-    this.controls.update()
+    if (this.planView) this.mapControls.update()
+    else this.controls.update()
     if (this.pointerDirty) {
       this.pointerDirty = false
       this.pick()
     }
 
     this.sky.update(this.elapsed * 1000)
-    this.renderer.render(this.scene, this.camera)
+    this.renderer.render(this.scene, this.activeCamera)
     this.sky.composite()
 
     this.frames++
@@ -851,7 +928,8 @@ export class TerrainScene {
       const fps = Math.round((this.frames * 1000) / (now - this.lastStatsAt))
       const distance = this.camera.position.distanceTo(this.controls.target)
       const metersPerPixel =
-        (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * distance) /
+        (this.planView ? (this.mapCamera.top - this.mapCamera.bottom) / this.mapCamera.zoom :
+          2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * distance) /
         Math.max(1, this.container.clientHeight)
       const dir = new THREE.Vector3()
       this.camera.getWorldDirection(dir)
@@ -861,7 +939,7 @@ export class TerrainScene {
         triangles: this.renderer.info.render.triangles,
         calls: this.renderer.info.render.calls,
         metersPerPixel,
-        headingDeg,
+        headingDeg: this.planView ? 0 : headingDeg,
       })
       this.frames = 0
       this.lastStatsAt = now
@@ -869,7 +947,7 @@ export class TerrainScene {
   }
 
   capture(): string {
-    this.renderer.render(this.scene, this.camera)
+    this.renderer.render(this.scene, this.activeCamera)
     this.sky.composite()
     return this.renderer.domElement.toDataURL('image/jpeg', 0.9)
   }
@@ -883,6 +961,7 @@ export class TerrainScene {
       this.renderer.domElement.removeEventListener('pointerleave', this.onPointerLeave)
       this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown)
       this.controls.dispose()
+      this.mapControls.dispose()
       this.sky.dispose()
       this.terrainMesh?.geometry.dispose()
       this.material.dispose()

@@ -28,6 +28,8 @@ export interface MosaicOptions {
   size?: number
   /** 最大瓦片层级 */
   maxZoom?: number
+  satelliteOnly?: boolean
+  signal?: AbortSignal
   onProgress?: (loaded: number, total: number) => void
 }
 
@@ -40,12 +42,19 @@ function worldY(lat: number, z: number) {
   return ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * TILE * 2 ** z
 }
 
-function loadImage(url: string, crossOrigin: boolean): Promise<HTMLImageElement> {
+function loadImage(url: string, crossOrigin: boolean, signal?: AbortSignal): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return }
     const img = new Image()
     if (crossOrigin) img.crossOrigin = 'anonymous'
-    img.onload = () => resolve(img)
-    img.onerror = () => reject(new Error(`tile load failed: ${url}`))
+    const finish = () => {
+      signal?.removeEventListener('abort', abort)
+      img.onload = img.onerror = null
+    }
+    const abort = () => { finish(); img.removeAttribute('src'); reject(signal?.reason) }
+    img.onload = () => { finish(); resolve(img) }
+    img.onerror = () => { finish(); reject(new Error(`tile load failed: ${url}`)) }
+    signal?.addEventListener('abort', abort, { once: true })
     img.src = url
   })
 }
@@ -70,9 +79,17 @@ export function pickMosaicZoom(ext: Extent, maxZoom = 15): number {
 }
 
 export async function buildImageryMosaic(options: MosaicOptions): Promise<THREE.CanvasTexture | null> {
-  const { extent } = options
-  const size = options.size ?? 2048
-  const z = pickMosaicZoom(extent, options.maxZoom ?? 15)
+  const maxZoom = pickMosaicZoom(options.extent, options.maxZoom ?? 15)
+  for (let zoom = maxZoom; zoom >= (options.satelliteOnly ? Math.min(15, maxZoom) : maxZoom); zoom--) {
+    if (options.signal?.aborted) return null
+    const texture = await mosaicAtZoom(options, zoom)
+    if (texture) return texture
+  }
+  return null
+}
+
+async function mosaicAtZoom(options: MosaicOptions, z: number): Promise<THREE.CanvasTexture | null> {
+  const { extent, satelliteOnly, signal } = options
 
   const px0 = worldX(extent.west, z)
   const px1 = worldX(extent.east, z)
@@ -80,6 +97,10 @@ export async function buildImageryMosaic(options: MosaicOptions): Promise<THREE.
   const py1 = worldY(extent.south, z)
   const spanX = Math.max(1e-6, px1 - px0)
   const spanY = Math.max(1e-6, py1 - py0)
+  const size = options.size ?? 2048
+  const scale = Math.min(1, size / Math.max(spanX, spanY))
+  const width = satelliteOnly ? Math.max(1, Math.ceil(spanX * scale)) : size
+  const height = satelliteOnly ? Math.max(1, Math.ceil(spanY * scale)) : size
 
   const t0 = lonLatToTile(extent.west, extent.north, z)
   const t1 = lonLatToTile(extent.east, extent.south, z)
@@ -91,22 +112,22 @@ export async function buildImageryMosaic(options: MosaicOptions): Promise<THREE.
     for (let tx = t0.x; tx <= t1.x; tx++) {
       if (tx < 0 || tx >= max) continue
       // 瓦片在「范围像素坐标系」中的位置，再换算到画布像素
-      const sx = ((tx * TILE - px0) / spanX) * size
-      const sy = ((ty * TILE - py0) / spanY) * size
-      const sw = (TILE / spanX) * size
-      const sh = (TILE / spanY) * size
+      const sx = ((tx * TILE - px0) / spanX) * width
+      const sy = ((ty * TILE - py0) / spanY) * height
+      const sw = (TILE / spanX) * width
+      const sh = (TILE / spanY) * height
       jobs.push({ x: tx, y: ty, sx, sy, sw, sh })
     }
   }
   if (!jobs.length) return null
 
   const canvas = document.createElement('canvas')
-  canvas.width = size
-  canvas.height = size
+  canvas.width = width
+  canvas.height = height
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
   ctx.fillStyle = '#0b1017'
-  ctx.fillRect(0, 0, size, size)
+  ctx.fillRect(0, 0, width, height)
 
   let loaded = 0
   let failed = 0
@@ -116,10 +137,12 @@ export async function buildImageryMosaic(options: MosaicOptions): Promise<THREE.
   const concurrency = 6
   let cursor = 0
   async function worker() {
-    while (cursor < jobs.length) {
+    while (cursor < jobs.length && !signal?.aborted && !(satelliteOnly && failed)) {
       const job = jobs[cursor++]
       try {
-        const img = await loadTileWithFallback(z, job.x, job.y)
+        const img = satelliteOnly
+          ? await loadImage(`${esri(z, job.x, job.y)}?blankTile=false`, true, AbortSignal.any([AbortSignal.timeout(7000), ...(signal ? [signal] : [])]))
+          : await loadTileWithFallback(z, job.x, job.y)
         // 轻微提亮/去饱和，贴近地图制图的观感
         ctx!.globalAlpha = 1
         ctx!.drawImage(img, job.sx, job.sy, job.sw + 0.6, job.sh + 0.6)
@@ -132,11 +155,12 @@ export async function buildImageryMosaic(options: MosaicOptions): Promise<THREE.
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker))
 
-  if (failed > total * 0.6) return null
+  if (signal?.aborted || (satelliteOnly ? failed > 0 : failed > total * 0.6)) return null
 
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
   texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping
   texture.needsUpdate = true
+  texture.userData.zoom = z
   return texture
 }

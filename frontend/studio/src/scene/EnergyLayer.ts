@@ -1,4 +1,6 @@
+import { equipmentModel } from '@/lib/newenergy/equipment'
 import * as THREE from 'three'
+import { SiteModel } from './ServiceAreaLayer'
 import { SERVICE_AREA_CANOPY_HEIGHT, SERVICE_AREA_LAYERS, SERVICE_AREA_STALLS, SERVICE_AREA_STALL_WIDTH } from '@/lib/newenergy/serviceArea'
 import type { TerrainScene } from './TerrainScene'
 import type { EnergyFacility, EnergyZone, EnergyZoneKind } from '@/types'
@@ -17,9 +19,6 @@ const ZONE_COLOR: Record<EnergyZoneKind, number> = {
   carport: 0xf2a33c,
   parking: 0xa78bfa,
 }
-
-const PANEL_W = 2.278
-const PANEL_D = 1.134
 
 /**
  * 光储充总图三维图层：候选区域面、光伏阵列、储能柜、充电桩与投影阴影。
@@ -44,7 +43,8 @@ export class EnergyLayer {
     charger: true,
     shadows: true,
   }
-  private siteDisposables: Array<THREE.BufferGeometry | THREE.Material> = []
+  private siteModel?: SiteModel
+  private zoneDisposables: Array<THREE.BufferGeometry | THREE.Material> = []
   private disposables: Array<THREE.BufferGeometry | THREE.Material> = []
   private pvFacilities: EnergyFacility[] = []
   private solidFacilities: Array<{
@@ -55,8 +55,11 @@ export class EnergyLayer {
     base: number
   }> = []
   /** 屋顶候选区域 → 屋面高程（由园区建筑图层计算） */
+  private readonly canopyTops = new Map<string, number>()
   private roofTops: Record<string, number> = {}
   private shadowMesh: THREE.Mesh | null = null
+  private pvParts: THREE.InstancedMesh[] = []
+  private readonly equipmentMeshes = new Map<THREE.Object3D, EnergyFacility[]>()
   private pvMesh: THREE.InstancedMesh | null = null
   private selectedPvId: string | null = null
   private pvHighlight: THREE.LineSegments | null = null
@@ -104,14 +107,14 @@ export class EnergyLayer {
     }
   }
 
-  /** 可拾取对象（光伏组件实例网格） */
+  /** 当前可见设备的主体实例网格 */
   get pickables(): THREE.Object3D[] {
-    return this.pvMesh && this.visibility.pv ? [this.pvMesh] : []
+    return [...this.equipmentMeshes].filter(([, list]) => this.visibility[list[0].kind]).map(([mesh]) => mesh)
   }
 
-  /** 实例序号 → 光伏设施 */
-  getPvFacility(instanceIndex: number): EnergyFacility | null {
-    return this.pvFacilities[instanceIndex] ?? null
+  /** 实例网格和序号对应的设备 */
+  getFacility(object: THREE.Object3D, instanceIndex: number): EnergyFacility | null {
+    return this.equipmentMeshes.get(object)?.[instanceIndex] ?? null
   }
 
   /** 选中单块光伏组件（传 null 取消） */
@@ -122,7 +125,7 @@ export class EnergyLayer {
       return
     }
     if (!this.pvHighlight) {
-      const box = new THREE.BoxGeometry(PANEL_W + 0.16, 0.18, PANEL_D + 0.16)
+      const box = new THREE.BoxGeometry(1.06, 1.8, 1.06)
       const edges = new THREE.EdgesGeometry(box)
       box.dispose()
       const material = new THREE.LineBasicMaterial({
@@ -141,34 +144,33 @@ export class EnergyLayer {
     if (!this.pvMesh) return
     const index = this.pvFacilities.findIndex((facility) => facility.id === facilityId)
     if (index < 0) return
-    const matrix = new THREE.Matrix4()
-    this.pvMesh.getMatrixAt(index, matrix)
-    matrix.elements[12] += dx
-    matrix.elements[14] += dz
-    this.pvMesh.setMatrixAt(index, matrix)
-    this.pvMesh.instanceMatrix.needsUpdate = true
+    this.translatePv(index, dx, dz)
     this.syncPvHighlight()
   }
 
   /** 拖动建筑时同步平移该屋顶区域的光伏组件与区域面 */
   nudgeZone(zoneId: string, dx: number, dz: number) {
-    if (this.pvMesh) {
-      const matrix = new THREE.Matrix4()
-      this.pvFacilities.forEach((facility, index) => {
-        if (facility.zoneId !== zoneId) return
-        this.pvMesh!.getMatrixAt(index, matrix)
-        matrix.elements[12] += dx
-        matrix.elements[14] += dz
-        this.pvMesh!.setMatrixAt(index, matrix)
-      })
-      this.pvMesh.instanceMatrix.needsUpdate = true
-    }
+    this.pvFacilities.forEach((facility, index) => {
+      if (facility.zoneId === zoneId) this.translatePv(index, dx, dz)
+    })
     for (const child of this.zoneGroup.children) {
       if (child.userData.zoneId !== zoneId) continue
       child.position.x += dx
       child.position.z += dz
     }
     this.syncPvHighlight()
+  }
+
+  private translatePv(index: number, dx: number, dz: number) {
+    const matrix = new THREE.Matrix4()
+    for (const mesh of this.pvParts) {
+      mesh.getMatrixAt(index, matrix)
+      matrix.elements[12] += dx
+      matrix.elements[14] += dz
+      mesh.setMatrixAt(index, matrix)
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.boundingSphere = null
+    }
   }
 
   private syncPvHighlight() {
@@ -193,6 +195,8 @@ export class EnergyLayer {
 
   private rebuildZones() {
     this.clearGroup(this.zoneGroup)
+    for (const item of this.zoneDisposables) item.dispose()
+    this.zoneDisposables = []
     for (const zone of this.zones) {
       const local = zone.boundary.map(([lon, lat]) => this.terrain.lonLatToLocal(lon, lat))
       if (local.length < 3) continue
@@ -225,7 +229,7 @@ export class EnergyLayer {
         center.z,
       )
       this.zoneGroup.add(mesh)
-      this.disposables.push(geometry, material)
+      this.zoneDisposables.push(geometry, material)
 
       const lineGeometry = new THREE.BufferGeometry().setFromPoints(outlinePoints)
       const lineMaterial = new THREE.LineBasicMaterial({
@@ -238,7 +242,7 @@ export class EnergyLayer {
       line.userData.zoneId = zone.id
       line.position.y = mesh.position.y + 0.5
       this.zoneGroup.add(line)
-      this.disposables.push(lineGeometry, lineMaterial)
+      this.zoneDisposables.push(lineGeometry, lineMaterial)
     }
   }
 
@@ -251,24 +255,10 @@ export class EnergyLayer {
   }
 
   private rebuildServiceArea() {
-    this.siteGroup.clear()
-    for (const item of this.siteDisposables) item.dispose()
-    this.siteDisposables = []
-
-    const materials = new Map<number, THREE.MeshBasicMaterial>()
-    const box = (x: number, y: number, z: number, w: number, h: number, d: number, color: number) => {
-      let material = materials.get(color)
-      if (!material) {
-        material = new THREE.MeshBasicMaterial({ color })
-        materials.set(color, material)
-        this.siteDisposables.push(material)
-      }
-      const geometry = new THREE.BoxGeometry(w, h, d)
-      this.siteDisposables.push(geometry)
-      const mesh = new THREE.Mesh(geometry, material)
-      mesh.position.set(x, y, z)
-      this.siteGroup.add(mesh)
-    }
+    this.siteModel?.dispose()
+    this.canopyTops.clear()
+    const model = this.siteModel = new SiteModel(this.siteGroup, (x, z) => this.terrain.sampleGroundHeightLocal(x, z))
+    const box = model.box.bind(model)
 
     for (const layer of SERVICE_AREA_LAYERS) {
       const zone = this.zones.find((item) => item.id === layer.layer)
@@ -277,124 +267,205 @@ export class EnergyLayer {
       const ground = this.terrain.sampleGroundHeightLocal(x, z)
       const { w, d } = layer
       if (layer.kind === 'roof') {
-        box(x, ground + 0.11, z, w + 12, 0.22, d + 12, 0xa6adb0)
+        box(x, ground + 0.09, z, w + 1, 0.18, d + 1, 0xa6adb0)
       } else if (layer.kind === 'carport') {
-        box(x, ground + 0.14, z + 5, w + 6, 0.28, d + 13, 0x333c49)
-        box(x - 34, ground + 0.12, z + 21, 154, 0.24, 9, 0x3d4550)
-        box(x - 69, ground + 0.13, z - 5, 8, 0.26, 48, 0x3d4550)
-        box(x + 52, ground + 0.13, z - 3, 7, 0.26, 53, 0x3d4550)
-        for (let offset = -100; offset <= 39; offset += 6) {
-          box(x + offset, ground + 0.255, z + 21, 3.2, 0.03, 0.12, 0xe2c265)
-        }
+        box(x, ground + 0.084, z, w + 2, 0.168, d + 1, 0x343c41)
         for (let i = 0; i <= SERVICE_AREA_STALLS; i++) {
           const lx = x + (i - SERVICE_AREA_STALLS / 2) * SERVICE_AREA_STALL_WIDTH
-          box(lx, ground + 0.3, z + 3.5, 0.12, 0.04, 6.6, 0xf3f5f0)
+          model.mark(lx, z + 3.1, 0.12, 6.2)
         }
-        box(x, ground + 0.3, z + 6.8, 60, 0.04, 0.12, 0xf3f5f0)
+        model.mark(x, z + 6.2, SERVICE_AREA_STALLS * SERVICE_AREA_STALL_WIDTH, 0.12)
+        for (let i = 0; i < SERVICE_AREA_STALLS; i++) {
+          const lx = x + (i + 0.5 - SERVICE_AREA_STALLS / 2) * SERVICE_AREA_STALL_WIDTH
+          box(lx, ground + 0.23, z + 0.43, 1.65, 0.13, 0.22, 0xbbb5a1)
+        }
+        this.canopyTops.set(zone.id, ground + SERVICE_AREA_CANOPY_HEIGHT + 0.11)
         box(x, ground + SERVICE_AREA_CANOPY_HEIGHT, z, w, 0.22, d, 0x66778b)
         for (let offset = -27; offset <= 27; offset += 9) {
-          for (const edge of [-5.6, 5.6]) {
+          box(x + offset, ground + 4.33, z, 0.18, 0.3, d, 0x84959d)
+          for (const edge of [-5.6, -0.35]) {
             box(x + offset, ground + SERVICE_AREA_CANOPY_HEIGHT / 2, z + edge, 0.3, SERVICE_AREA_CANOPY_HEIGHT, 0.3, 0xb7c3cc)
+            box(x + offset, ground + 0.21, z + edge, 0.62, 0.42, 0.62, 0x919b9b)
           }
         }
+        for (const edge of [-6.5, 6.5]) box(x, ground + 4.52, z + edge, w, 0.24, 0.16, 0x8b9ca4)
+        model.sign(x, ground + 4.34, z + 6.66, '小客车 · 充电')
       } else {
         box(x, ground + 0.13, z, w, 0.26, d, 0x535b66)
-        box(x, ground + 0.28, z + 4, w - 4, 0.04, 2.5, 0xd7a54a)
+        box(x, ground + 0.29, z + 4, w - 4, 0.06, 2.5, 0xa2a39d)
+        box(x, ground + 0.23, z - 3, w - 5, 0.07, 7, 0x9ca3a5)
         for (const edge of [-1, 1]) {
-          box(x + edge * w / 2, ground + 0.55, z, 0.18, 1.1, d, 0x8b9ca9)
-          box(x, ground + 0.55, z + edge * d / 2, w, 1.1, 0.18, 0x8b9ca9)
+          const rail = 0x8b9ca9
+          const zz = z + edge * d / 2
+          const xx = x + edge * w / 2
+          for (const h of [0.42, 1.63]) {
+            box(xx, ground + h, z, 0.08, 0.09, d, rail)
+            if (edge > 0) box(x, ground + h, zz, w, 0.09, 0.08, rail)
+            else for (const side of [-1, 1]) box(x + side * (w + 4) / 4, ground + h, zz, (w - 4) / 2, 0.09, 0.08, rail)
+          }
+          for (let u = -w / 2; u <= w / 2; u += 0.5) {
+            if (edge < 0 && Math.abs(u) < 2) continue
+            box(x + u, ground + 0.99, zz, 0.042, 1.28, 0.04, rail)
+          }
+          for (let v = -d / 2; v <= d / 2; v += 0.5) box(xx, ground + 0.99, z + v, 0.04, 1.28, 0.042, rail)
+        }
+        model.sign(x + 5, ground + 1.75, z - d / 2 - 0.1, '储能设备区', Math.PI)
+      }
+    }
+    const activeCanopies = new Set(this.facilities.filter((facility) => facility.kind === 'pv').map((facility) => facility.zoneId))
+    for (const zone of this.zones) {
+      if (zone.kind !== 'carport' || this.canopyTops.has(zone.id) || !activeCanopies.has(zone.id) || zone.boundary.length < 4) continue
+      const { x, z } = this.terrain.lonLatToLocal(...zone.center)
+      const [a, b, , d] = zone.boundary.map(([lon, lat]) => this.terrain.lonLatToLocal(lon, lat))
+      const width = Math.hypot(b.x - a.x, b.z - a.z)
+      const depth = Math.hypot(d.x - a.x, d.z - a.z)
+      const angle = Math.atan2(b.z - a.z, b.x - a.x)
+      const top = this.terrain.sampleGroundHeightLocal(x, z) + SERVICE_AREA_CANOPY_HEIGHT + 0.11
+      this.canopyTops.set(zone.id, top)
+      box(x, top - 0.11, z, width, 0.22, depth, 0x66778b, -angle)
+      const columns = Math.max(1, Math.ceil(width / 9))
+      for (let i = 0; i <= columns; i++) {
+        const u = (i / columns - 0.5) * (width - 0.5)
+        for (const v of [-depth / 2 + 0.25, depth / 2 - 0.25]) {
+          const px = x + u * Math.cos(angle) - v * Math.sin(angle)
+          const pz = z + u * Math.sin(angle) + v * Math.cos(angle)
+          const ground = this.terrain.sampleGroundHeightLocal(px, pz)
+          const height = Math.max(0.1, top - 0.22 - ground)
+          box(px, ground + height / 2, pz, 0.24, height, 0.24, 0x8d9da9, -angle)
         }
       }
     }
+    model.finish()
   }
 
   private rebuildFacilities() {
+    for (const mesh of [...this.pvGroup.children, ...this.storageGroup.children, ...this.chargerGroup.children]) {
+      if (mesh instanceof THREE.InstancedMesh) mesh.dispose()
+    }
     this.clearGroup(this.pvGroup)
     this.clearGroup(this.storageGroup)
     this.clearGroup(this.chargerGroup)
-    this.pvFacilities = []
+    for (const item of this.disposables) item.dispose()
+    this.disposables = []
+    this.equipmentMeshes.clear()
+    this.pvParts = []
     this.solidFacilities = []
     this.pvMesh = null
+    const zones = new Map(this.zones.map((zone) => [zone.id, zone.kind]))
 
-    const pvList = this.facilities.filter((f) => f.kind === 'pv')
-    const storageList = this.facilities.filter((f) => f.kind === 'storage')
-    const chargerList = this.facilities.filter((f) => f.kind === 'charger')
-
-    // —— 光伏组件：实例化渲染 ——
-    if (pvList.length) {
-      const geometry = new THREE.BoxGeometry(PANEL_W, 0.07, PANEL_D)
-      const material = new THREE.MeshBasicMaterial({ color: 0x3f7fbf })
-      const mesh = new THREE.InstancedMesh(geometry, material, pvList.length)
-      const dummy = new THREE.Object3D()
-      pvList.forEach((facility, index) => {
-        const { x, z } = this.terrain.lonLatToLocal(facility.lon, facility.lat)
-        const ground = this.terrain.sampleGroundHeightLocal(x, z)
-        const canopy = facility.zoneId === 'A-CANOPY' ? SERVICE_AREA_CANOPY_HEIGHT : 0
-        const base = this.roofTops[facility.zoneId] ?? ground + canopy
-        const depth = facility.panelDepthM ?? PANEL_D
-        const tilt = THREE.MathUtils.degToRad(facility.tiltDeg ?? 22)
-        const yaw = THREE.MathUtils.degToRad(facility.rotationDeg)
-        dummy.position.set(x, base + 0.9 + Math.sin(tilt) * depth * 0.5, z)
-        dummy.rotation.set(tilt, facility.zoneId === "A-BUILDING" ? -yaw : yaw, 0, 'YXZ')
-        dummy.scale.set((facility.panelWidthM ?? PANEL_W) / PANEL_W, 1, depth / PANEL_D)
-        dummy.updateMatrix()
-        mesh.setMatrixAt(index, dummy.matrix)
-      })
-      mesh.instanceMatrix.needsUpdate = true
-      this.pvGroup.add(mesh)
-      this.disposables.push(geometry, material)
-      this.pvFacilities = pvList
-      this.pvMesh = mesh
+    type Part = { color: number; matrices: THREE.Matrix4[] }
+    const parts = new Map<string, Part>()
+    const transform = new THREE.Object3D()
+    const box = (key: string, color: number, parent: THREE.Matrix4,
+      x: number, y: number, z: number, width: number, height: number, depth: number) => {
+      transform.position.set(x, y, z)
+      transform.scale.set(width, height, depth)
+      transform.updateMatrix()
+      let part = parts.get(key)
+      if (!part) {
+        part = { color, matrices: [] }
+        parts.set(key, part)
+      }
+      part.matrices.push(new THREE.Matrix4().multiplyMatrices(parent, transform.matrix))
+    }
+    const render = (group: THREE.Group, facilities: EnergyFacility[]) => {
+      if (!parts.size) return
+      const geometry = new THREE.BoxGeometry(1, 1, 1)
+      this.disposables.push(geometry)
+      for (const [key, { color, matrices }] of parts) {
+        const material = new THREE.MeshBasicMaterial({ color })
+        const mesh = new THREE.InstancedMesh(geometry, material, matrices.length)
+        matrices.forEach((matrix, index) => mesh.setMatrixAt(index, matrix))
+        mesh.instanceMatrix.needsUpdate = true
+        group.add(mesh)
+        this.disposables.push(material)
+        if (group === this.pvGroup) this.pvParts.push(mesh)
+        if (key === 'frame' || key === 'body') this.equipmentMeshes.set(mesh, facilities)
+        if (key === 'frame') this.pvMesh = mesh
+      }
+      parts.clear()
     }
 
-    // —— 储能柜 ——
-    if (storageList.length) {
-      const geometry = new THREE.BoxGeometry(1.8, 2.2, 1.2)
-      const material = new THREE.MeshBasicMaterial({ color: 0xd8e2e8 })
-      const mesh = new THREE.InstancedMesh(geometry, material, storageList.length)
-      const dummy = new THREE.Object3D()
-      storageList.forEach((facility, index) => {
-        const { x, z } = this.terrain.lonLatToLocal(facility.lon, facility.lat)
-        const ground = this.terrain.sampleGroundHeightLocal(x, z)
-        const base = this.roofTops[facility.zoneId] ?? ground
-        dummy.position.set(x, base + 1.1, z)
-        dummy.rotation.set(0, THREE.MathUtils.degToRad(facility.rotationDeg), 0)
-        dummy.updateMatrix()
-        mesh.setMatrixAt(index, dummy.matrix)
-        this.solidFacilities.push({ facility, height: 2.2, halfW: 0.9, halfD: 0.6, base })
-      })
-      mesh.instanceMatrix.needsUpdate = true
-      this.storageGroup.add(mesh)
-      this.disposables.push(geometry, material)
+    this.pvFacilities = this.facilities.filter((facility) => facility.kind === 'pv')
+    const pose = new THREE.Object3D()
+    for (const facility of this.pvFacilities) {
+      const { x, z } = this.terrain.lonLatToLocal(facility.lon, facility.lat)
+      const model = equipmentModel(facility, zones.get(facility.zoneId))
+      const { widthM: w, depthM: d, heightM: h } = model
+      const ground = this.terrain.sampleGroundHeightLocal(x, z)
+      const base = this.roofTops[facility.zoneId] ?? this.canopyTops.get(facility.zoneId) ?? ground
+      const tilt = THREE.MathUtils.degToRad(facility.tiltDeg ?? 22)
+      const yaw = THREE.MathUtils.degToRad(facility.rotationDeg)
+      const clearance = model.mounting === 'ground' ? 0.9 : model.mounting === 'roof' ? 0.28 : 0.2
+      const elevation = clearance + Math.sin(tilt) * d / 2
+      pose.position.set(x, base + elevation, z)
+      pose.rotation.set(tilt, -yaw, 0, 'YXZ')
+      pose.updateMatrix()
+      box('frame', 0xa3b5c4, pose.matrix, 0, 0, 0, w, h, d)
+      box('glass', 0x20446d, pose.matrix, 0, h / 2, 0, w * 0.965, 0.012, d * 0.94)
+      for (let col = 0; col < 6; col++) {
+        for (const row of [-1, 1]) {
+          box(`cell-${col}-${row}`, row < 0 ? 0x315f8e : 0x386a9b, pose.matrix,
+            (col - 2.5) * w * 0.157, h / 2 + 0.007, row * d * 0.23, w * 0.15, 0.006, d * 0.445)
+        }
+      }
+      pose.position.y = base
+      pose.rotation.x = 0
+      pose.updateMatrix()
+      const postWidth = model.mounting === 'ground' ? 0.09 : 0.055
+      for (const side of [-1, 1]) {
+        for (const end of [-1, 1]) {
+          const supportDepth = end * d * 0.35
+          const u = side * w * 0.33
+          const v = supportDepth * Math.cos(tilt)
+          const foot = model.mounting === 'ground'
+            ? this.terrain.sampleGroundHeightLocal(x + u * Math.cos(yaw) - v * Math.sin(yaw), z + u * Math.sin(yaw) + v * Math.cos(yaw)) - base
+            : 0
+          const height = Math.max(0.04, elevation - Math.sin(tilt) * supportDepth - foot)
+          box(`support-${side}-${end}`, 0x74838e, pose.matrix,
+            u, foot + height / 2, v, postWidth, height, postWidth)
+        }
+      }
     }
+    render(this.pvGroup, this.pvFacilities)
 
-    // —— 充电桩（立柱 + 充电头）——
-    if (chargerList.length) {
-      const postGeometry = new THREE.BoxGeometry(0.34, 1.5, 0.34)
-      const postMaterial = new THREE.MeshBasicMaterial({ color: 0x9da8b3 })
-      const headGeometry = new THREE.BoxGeometry(0.5, 0.72, 0.28)
-      const headMaterial = new THREE.MeshBasicMaterial({ color: 0x52c41a })
-      const posts = new THREE.InstancedMesh(postGeometry, postMaterial, chargerList.length)
-      const heads = new THREE.InstancedMesh(headGeometry, headMaterial, chargerList.length)
-      const dummy = new THREE.Object3D()
-      chargerList.forEach((facility, index) => {
+    for (const kind of ['storage', 'charger'] as const) {
+      const list = this.facilities.filter((facility) => facility.kind === kind)
+      for (const facility of list) {
         const { x, z } = this.terrain.lonLatToLocal(facility.lon, facility.lat)
-        const ground = this.terrain.sampleGroundHeightLocal(x, z)
-        const base = this.roofTops[facility.zoneId] ?? ground
-        const yaw = THREE.MathUtils.degToRad(facility.rotationDeg)
-        dummy.position.set(x, base + 0.75, z)
-        dummy.rotation.set(0, yaw, 0)
-        dummy.updateMatrix()
-        posts.setMatrixAt(index, dummy.matrix)
-        dummy.position.set(x, base + 1.6, z)
-        dummy.updateMatrix()
-        heads.setMatrixAt(index, dummy.matrix)
-        this.solidFacilities.push({ facility, height: 1.9, halfW: 0.3, halfD: 0.3, base })
-      })
-      posts.instanceMatrix.needsUpdate = true
-      heads.instanceMatrix.needsUpdate = true
-      this.chargerGroup.add(posts, heads)
-      this.disposables.push(postGeometry, postMaterial, headGeometry, headMaterial)
+        const model = equipmentModel(facility)
+        const { widthM: w, depthM: d, heightM: h } = model
+        const base = this.terrain.sampleGroundHeightLocal(x, z) + (facility.zoneId === 'A-CANOPY' ? 0.168 : facility.zoneId === 'E-STORAGE' ? 0.26 : 0)
+        pose.position.set(x, base, z)
+        pose.rotation.set(0, -THREE.MathUtils.degToRad(facility.rotationDeg), 0)
+        pose.updateMatrix()
+        box('body', kind === 'storage' ? 0xd8e2e8 : 0x24364c, pose.matrix, 0, (h + 0.12) / 2, 0, w, h - 0.12, d)
+        box('plinth', 0x647485, pose.matrix, 0, 0.06, 0, w, 0.12, d)
+        if (kind === 'storage') {
+          for (const side of [-1, 1]) {
+            box(`door-${side}`, 0xa5bbc7, pose.matrix, side * w * 0.25, h * 0.52, d / 2, w * 0.46, h * 0.82, 0.035)
+            box(`handle-${side}`, 0x42525d, pose.matrix, side * w * 0.09, h * 0.51, d / 2 + 0.025, 0.035, 0.17, 0.03)
+          }
+          for (let row = 0; row < 5; row++) {
+            box(`vent-${row}`, 0x566773, pose.matrix, w * 0.25, h * 0.26 + row * 0.055, d / 2 + 0.024, w * 0.29, 0.026, 0.012)
+          }
+        } else {
+          box('face', 0x43a999, pose.matrix, 0, h * 0.73, -d / 2, w * 0.88, h * 0.35, 0.035)
+          box('screen', 0x111f2b, pose.matrix, 0, h * 0.77, -d / 2 - 0.025, w * 0.52, h * 0.1, 0.02)
+          for (const side of [-1, 1]) {
+            if (side < 0 || (model.connectorCount ?? 2) > 1) {
+              box(`plug-${side}`, 0x14212f, pose.matrix, side * w * 0.48, h * 0.58, -d * 0.25, 0.09, 0.19, 0.12)
+              box(`cable-${side}`, 0x252d35, pose.matrix, side * w * 0.52, h * 0.38, -d * 0.25, 0.035, h * 0.36, 0.04)
+            }
+            box(`bollard-${side}`, 0xe5b74c, pose.matrix, side * 0.46, 0.39, -0.37, 0.1, 0.78, 0.1)
+            if (facility.zoneId !== 'A-CANOPY' && ['parking', 'carport'].includes(zones.get(facility.zoneId) ?? '')) {
+              box(`stall-${side}`, 0xe3edf0, pose.matrix, side * 1.42, 0.025, -2.28, 0.08, 0.025, 4.5)
+            }
+          }
+        }
+        this.solidFacilities.push({ facility, height: h, halfW: w / 2, halfD: d / 2, base })
+      }
+      render(kind === 'storage' ? this.storageGroup : this.chargerGroup, list)
     }
 
     this.syncPvHighlight()
@@ -427,26 +498,13 @@ export class EnergyLayer {
     }
 
     // 光伏阵列投影（按组件外框）
-    for (const facility of this.pvFacilities) {
-      const { x, z } = this.terrain.lonLatToLocal(facility.lon, facility.lat)
-      const ground = this.terrain.sampleGroundHeightLocal(x, z)
-      const base = this.roofTops[facility.zoneId] ?? ground
-      const tilt = THREE.MathUtils.degToRad(facility.tiltDeg ?? 22)
-      const yaw = THREE.MathUtils.degToRad(facility.rotationDeg)
-      const cos = Math.cos(yaw)
-      const sin = Math.sin(yaw)
-      const y = base + 0.9 + Math.sin(tilt) * PANEL_D * 0.5
-      const corners = [
-        [-PANEL_W / 2, 0, -PANEL_D / 2],
-        [PANEL_W / 2, 0, -PANEL_D / 2],
-        [PANEL_W / 2, 0, PANEL_D / 2],
-        [-PANEL_W / 2, 0, PANEL_D / 2],
-      ].map(([u, , v]) => {
-        const dx = u * cos - v * sin
-        const dz = u * sin + v * cos
-        return { x: x + dx, y, z: z + dz }
-      })
-      pushQuad(corners)
+    const matrix = new THREE.Matrix4()
+    if (this.pvMesh) {
+      for (let i = 0; i < this.pvFacilities.length; i++) {
+        this.pvMesh.getMatrixAt(i, matrix)
+        pushQuad([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]
+          .map(([x, z]) => new THREE.Vector3(x, 0.5, z).applyMatrix4(matrix)))
+      }
     }
 
     // 储能 / 充电桩投影（矩形水平投影）
@@ -485,8 +543,12 @@ export class EnergyLayer {
   }
 
   dispose() {
-    for (const item of this.siteDisposables) item.dispose()
-    this.siteGroup.clear()
+    for (const item of this.zoneDisposables) item.dispose()
+    for (const mesh of [...this.pvGroup.children, ...this.storageGroup.children, ...this.chargerGroup.children]) {
+      if (mesh instanceof THREE.InstancedMesh) mesh.dispose()
+    }
+    this.equipmentMeshes.clear()
+    this.siteModel?.dispose()
     this.clearGroup(this.zoneGroup)
     this.clearGroup(this.pvGroup)
     this.clearGroup(this.storageGroup)

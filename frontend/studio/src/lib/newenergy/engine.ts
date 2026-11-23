@@ -1,3 +1,4 @@
+import { equipmentModel, PV_WIDTH_M, PV_DEPTH_M } from './equipment'
 import { SERVICE_AREA_ID, SERVICE_AREA_LAYERS, SERVICE_AREA_STALLS, SERVICE_AREA_STALL_WIDTH } from './serviceArea'
 import { clamp, extentHeightKm, extentWidthKm } from '@/lib/geo'
 import type {
@@ -12,10 +13,9 @@ import type {
 } from '@/types'
 
 /** 单块组件参数（约 580 Wp 双面组件） */
-const PANEL_W = 2.278
-const PANEL_D = 1.134
+const PANEL_W = PV_WIDTH_M
+const PANEL_D = PV_DEPTH_M
 const PANEL_KWP = 0.58
-const PANEL_AREA = PANEL_W * PANEL_D
 /** 单机储能柜 */
 const CABINET_KWH = 215
 const CABINET_COST = 22
@@ -258,8 +258,8 @@ export function optimizeLayout(input: OptimizeInput): EnergyScheme {
     const weight = (zone.areaM2 * (0.55 + zone.score / 100)) / totalWeight
     const { widthM, depthM, rot } = geometryOf(zone)
     const roof = isServiceArea && zone.kind === 'roof'
-    const panelWidthM = roof ? constraints.panelWidthM ?? PANEL_W : PANEL_W
-    const panelDepthM = roof ? constraints.panelDepthM ?? PANEL_D : PANEL_D
+    const panelWidthM = constraints.panelWidthM ?? PANEL_W
+    const panelDepthM = constraints.panelDepthM ?? PANEL_D
     const setback = roof ? constraints.roofSetbackM ?? 2 : 2
     const yaw = roof ? constraints.roofAzimuthDeg ?? 0 : rot
     const across = roof && yaw === 90
@@ -293,6 +293,7 @@ export function optimizeLayout(input: OptimizeInput): EnergyScheme {
           lon,
           lat,
           rotationDeg: Number(yaw.toFixed(1)),
+          model: equipmentModel({ kind: 'pv', panelWidthM, panelDepthM }, zone.kind),
           panelWidthM,
           panelDepthM,
           tiltDeg: tilt,
@@ -309,21 +310,68 @@ export function optimizeLayout(input: OptimizeInput): EnergyScheme {
 
   const pvCapacityKwp = facilities.filter((f) => f.kind === 'pv').reduce((s, f) => s + (f.capacityKw ?? 0), 0)
 
+  const storageModel = equipmentModel({ kind: 'storage' })
+  const chargerModel = equipmentModel({ kind: 'charger' })
+  type Point = { x: number; z: number }
+  const dot = (a: Point, b: Point) => a.x * b.x + a.z * b.z
+  const footprint = (lon: number, lat: number, yaw: number, width: number, depth: number) => {
+    const center = lonLatToLocal(project, lon, lat)
+    const angle = yaw * Math.PI / 180
+    const axes = [
+      { x: Math.cos(angle), z: Math.sin(angle) },
+      { x: -Math.sin(angle), z: Math.cos(angle) },
+    ]
+    const half = [width / 2, depth / 2]
+    const corners = [-1, 1].flatMap((u) => [-1, 1].map((v) => ({
+      x: center.x + u * half[0] * axes[0].x + v * half[1] * axes[1].x,
+      z: center.z + u * half[0] * axes[0].z + v * half[1] * axes[1].z,
+    })))
+    return { center, axes, half, corners }
+  }
+  const occupied = facilities.filter((f) => f.model?.mounting === 'ground').map((f) =>
+    footprint(f.lon, f.lat, f.rotationDeg, f.panelWidthM!, f.panelDepthM! * Math.cos(tilt * Math.PI / 180)),
+  )
+  const reserve = (zone: EnergyZone, lon: number, lat: number, yaw: number, width: number, depth: number) => {
+    const area = footprint(lon, lat, yaw, width, depth)
+    const polygon = zone.boundary.map(([x, z]) => lonLatToLocal(project, x, z))
+    const inside = ({ x, z }: Point) => {
+      let hit = false
+      for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+        const a = polygon[i]
+        const b = polygon[j]
+        if ((a.z > z) !== (b.z > z) && x < (b.x - a.x) * (z - a.z) / (b.z - a.z) + a.x) hit = !hit
+      }
+      return hit
+    }
+    if (!area.corners.every(inside)) return false
+    if (occupied.some((other) => {
+      const offset = { x: other.center.x - area.center.x, z: other.center.z - area.center.z }
+      return [...area.axes, ...other.axes].every((axis) => {
+        const radius = (rect: typeof area) => rect.axes.reduce((sum, side, i) => sum + Math.abs(dot(axis, side)) * rect.half[i], 0)
+        return Math.abs(dot(offset, axis)) < radius(area) + radius(other)
+      })
+    })) return false
+    occupied.push(area)
+    return true
+  }
+
   // —— 储能：按稳定性目标配置 1.2 ~ 3.0 小时 ——
   const storageHours = clamp(1.1 + (objectives.stability / 100) * 1.9 - (objectives.cost / 100) * 0.35, 0.8, 3)
   const targetKwh = pvCapacityKwp * storageHours * 0.62
   const cabinetCount = pvCapacityKwp > 0
     ? isServiceArea ? 3 : Math.min(48, Math.max(1, Math.ceil(targetKwh / CABINET_KWH)))
     : 0
-  const storageZones = usable.filter((z) => z.kind !== 'roof')
-  const storageZone = isServiceArea ? usable.find((z) => z.kind === 'ground') : storageZones[0] ?? usable[0]
+  const storageZones = usable.filter((z) => z.kind === 'ground')
+  const storageZone = isServiceArea ? usable.find((z) => z.kind === 'ground') : storageZones[0]
   if (storageZone && cabinetCount > 0) {
     const { widthM, depthM, rot } = geometryOf(storageZone)
     for (let i = 0; i < cabinetCount; i++) {
       const col = i % 12
       const row = Math.floor(i / 12)
       const [lon, lat] = pointOf(storageZone, -widthM / 2 + 4 + col * (isServiceArea ? 3 : 1.9), depthM / 2 - (isServiceArea ? 1.3 : 3) - row * 1.6)
+      if (!reserve(storageZone, lon, lat, rot, storageModel.widthM, storageModel.depthM)) continue
       facilities.push({
+        model: storageModel,
         id: `storage-${seed}-${i}`,
         kind: 'storage',
         name: `${storageZone.name} · 储能柜 ${String(i + 1).padStart(2, '0')}`,
@@ -349,14 +397,19 @@ export function optimizeLayout(input: OptimizeInput): EnergyScheme {
     ),
   )
   let chargerIndex = 0
-  for (const zone of chargerCandidates) {
+  for (const [zoneIndex, zone] of chargerCandidates.entries()) {
     const { widthM, depthM, rot } = geometryOf(zone)
-    const perZone = Math.max(1, Math.round(chargerCount / chargerCandidates.length))
-    for (let i = 0; i < perZone && chargerIndex < chargerCount; i++) {
+    const cols = Math.max(1, Math.min(10, Math.floor(widthM / 3.1)))
+    const limit = isServiceArea ? SERVICE_AREA_STALLS : cols * Math.floor(depthM / 5.2)
+    const quota = Math.ceil((chargerCount - chargerIndex) / (chargerCandidates.length - zoneIndex))
+    let placed = 0
+    for (let i = 0; i < limit && placed < quota; i++) {
       const [lon, lat] = isServiceArea
-        ? pointOf(zone, (i + 0.5 - SERVICE_AREA_STALLS / 2) * SERVICE_AREA_STALL_WIDTH, 6.85)
-        : pointOf(zone, -widthM / 2 + 5 + (i % 10) * 3.1, -depthM / 2 + 4 + Math.floor(i / 10) * 5.2)
+        ? pointOf(zone, (i + 0.5 - SERVICE_AREA_STALLS / 2) * SERVICE_AREA_STALL_WIDTH, 6.08)
+        : pointOf(zone, -widthM / 2 + (i % cols + 0.5) * 3.1, -depthM / 2 + 4.65 + Math.floor(i / cols) * 5.2)
+      if (!reserve(zone, lon, lat, rot, chargerModel.widthM, chargerModel.depthM)) continue
       facilities.push({
+        model: chargerModel,
         id: `charger-${seed}-${chargerIndex}`,
         kind: 'charger',
         name: `${zone.name} · 充电桩 ${String(chargerIndex + 1).padStart(2, '0')}`,
@@ -369,6 +422,7 @@ export function optimizeLayout(input: OptimizeInput): EnergyScheme {
         status: 'planned',
       })
       chargerIndex++
+      placed++
     }
   }
 
@@ -434,7 +488,10 @@ export function computeMetrics(
       ? (capexWan * 10000 + opexWan * 10000 * 25) / (annualYieldMwh * 1000 * 25 * 0.94)
       : 0.6
   const co2Tons = annualYieldMwh * 0.57
-  const footprint = pv.length * PANEL_AREA + storage.length * 1.8 + chargers.length * 2.4
+  const footprint = facilities.reduce((area, facility) => {
+    const model = equipmentModel(facility)
+    return area + model.widthM * model.depthM
+  }, 0)
   const coverageRatio = enabledArea > 0 ? clamp(footprint / enabledArea, 0, 1) : 0
 
   const norm = (v: number, lo: number, hi: number) => clamp((v - lo) / (hi - lo), 0, 1)

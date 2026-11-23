@@ -25,7 +25,8 @@ import { countTiles, createServiceProject, fetchServiceProject, probeService } f
 import { putFile, getFile, deleteFile, revokeBlobUrl } from '@/lib/fileStore'
 import { useSystemStore } from '@/stores/system'
 
-import { SERVICE_AREA_ID } from '@/lib/newenergy/serviceArea'
+import { SERVICE_AREA_CENTER, SERVICE_AREA_EXTENT, SERVICE_AREA_ID, SERVICE_AREA_LEGACY_CENTER, SERVICE_AREA_NAME,
+  SERVICE_AREA_PREVIOUS_EXTENT, SERVICE_AREA_SIZE_KM } from '@/lib/newenergy/serviceArea'
 
 const STORE_KEY = 'geoforge.studio.projects.v3'
 const DRAWINGS_KEY = 'geoforge.studio.drawings.v2'
@@ -120,22 +121,26 @@ function nanjingEnergyProject(): Project {
 }
 
 function serviceAreaProject(): Project {
-  return makeProject({
+  const project = makeProject({
     id: SERVICE_AREA_ID,
     system: 'newenergy',
     code: 'GF-2026-SA01',
-    name: '高速公路服务区（演示）',
-    subtitle: '服务大厅屋顶光伏 · 停车区充电与光伏雨棚 · 独立储能电站',
-    center: [118.93, 31.91],
-    widthKm: 0.28,
-    heightKm: 0.21,
+    name: SERVICE_AREA_NAME,
+    subtitle: '苏州阳澄湖服务区 · 卫星影像与新能源设计',
+    center: [...SERVICE_AREA_CENTER],
+    widthKm: SERVICE_AREA_SIZE_KM,
+    heightKm: SERVICE_AREA_SIZE_KM,
     crs: 'cgcs2000_gk',
     zone: 40,
     baseElevation: 15,
     relief: 0,
-    tags: ['新能源', '高速公路', '服务区', '演示'],
+    tags: ['新能源', '高速公路', '服务区', '阳澄湖'],
     createdAt: Date.now(),
   })
+  project.extent = { ...SERVICE_AREA_EXTENT }
+  project.areaSqKm = extentAreaSqKm(project.extent)
+  project.tiles = { terrain: countTiles(project.extent, project.params.demLevel), imagery: countTiles(project.extent, project.params.imageLevel) }
+  return project
 }
 
 function seedProjects(): Project[] {
@@ -367,8 +372,19 @@ export const useProjectsStore = defineStore('projects', {
       if (stored && !this.projects.some((p) => p.id === 'gf-nanjing-jiangning')) {
         this.projects.unshift(nanjingEnergyProject())
       }
-      if (!this.projects.some((p) => p.id === SERVICE_AREA_ID)) {
+      const serviceArea = this.projects.find((p) => p.id === SERVICE_AREA_ID)
+      if (!serviceArea) {
         this.projects.unshift(serviceAreaProject())
+      } else {
+        serviceArea.name = SERVICE_AREA_NAME
+        const originalSite = serviceArea.center.every((value, i) => Math.abs(value - SERVICE_AREA_LEGACY_CENTER[i]) < 1e-7)
+        const previousExtent = (Object.keys(SERVICE_AREA_PREVIOUS_EXTENT) as Array<keyof Extent>)
+          .every((key) => Math.abs(serviceArea.extent[key] - SERVICE_AREA_PREVIOUS_EXTENT[key]) < 1e-8)
+        if (originalSite || previousExtent) {
+          const current = serviceAreaProject()
+          Object.assign(serviceArea, { center: current.center, extent: current.extent, subtitle: current.subtitle,
+            areaSqKm: current.areaSqKm, tags: current.tags, tiles: current.tiles })
+        }
       }
       this.drawings = loadLS<Drawing>(DRAWINGS_KEY) ?? seedDrawings(this.projects)
       this.models = loadLS<RoadModel>(MODELS_KEY) ?? seedModels(this.projects)

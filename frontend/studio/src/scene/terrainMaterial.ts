@@ -47,6 +47,7 @@ export function createTerrainMaterial(): THREE.ShaderMaterial {
       uniform float uSkyFogGain;
       uniform float uUseSkyFog;
       uniform float uHasImagery;
+      uniform float uUnlitImagery;
       uniform float uShowContour;
       uniform float uContourInterval;
       uniform float uMinElev;
@@ -82,6 +83,11 @@ export function createTerrainMaterial(): THREE.ShaderMaterial {
 
         if (uHasImagery > 0.5) {
           vec3 imagery = texture2D(uImagery, vUv).rgb;
+          if (uUnlitImagery > 0.5) {
+            gl_FragColor = vec4(imagery, uOpacity);
+            #include <colorspace_fragment>
+            return;
+          }
           col = mix(col, imagery, 0.88);
         }
 
@@ -138,6 +144,7 @@ export function createTerrainMaterial(): THREE.ShaderMaterial {
       uSkyFogGain: { value: 1.0 },
       uUseSkyFog: { value: 0 },
       uHasImagery: { value: 0 },
+      uUnlitImagery: { value: 0 },
       uShowContour: { value: 1 },
       uContourInterval: { value: 50 },
       uMinElev: { value: 0 },

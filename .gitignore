@@ -26,3 +26,5 @@ frontend/web/node_modules/
 frontend/web/dist/
 frontend/web/test-results/
 frontend/web/playwright-report/
+frontend/studio/public/imagery/yangchenghu-service-area.jpg
+frontend/studio/public/imagery/yangchenghu-service-area-5km.jpg

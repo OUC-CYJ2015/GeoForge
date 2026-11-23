@@ -35,6 +35,8 @@ const props = defineProps<{
   counts: { buildings: number; pv: number; storage: number; charger: number }
   state: SceneTreeState
   imageryStatus: 'idle' | 'loading' | 'ready' | 'failed'
+  imageryZoom?: number
+  imageryDetail?: string
   imageryProgress: number
 }>()
 
@@ -53,7 +55,7 @@ const imageryLabel = computed(() => {
     case 'loading':
       return `加载 ${props.imageryProgress}%`
     case 'ready':
-      return '0.5 m/px'
+      return props.imageryDetail ?? (props.imageryZoom === undefined ? '0.5 m/px' : `Z${props.imageryZoom}`)
     case 'failed':
       return '不可用'
     default:

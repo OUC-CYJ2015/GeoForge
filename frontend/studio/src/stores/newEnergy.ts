@@ -22,7 +22,8 @@ import {
   recognizeZones,
 } from '@/lib/newenergy/engine'
 
-import { SERVICE_AREA_DWG, SERVICE_AREA_ID } from '@/lib/newenergy/serviceArea'
+import { SERVICE_AREA_DWG, SERVICE_AREA_ID, SERVICE_AREA_LEGACY_CENTER } from '@/lib/newenergy/serviceArea'
+import { extentFromCenterSize } from '@/lib/geo'
 
 const STORE_KEY = 'geoforge.studio.newenergy.v1'
 
@@ -209,7 +210,17 @@ export const useNewEnergyStore = defineStore('newEnergy', {
       const persisted = this.persistedFor(project.id)
       let record: NewEnergyProjectState
       if (persisted) {
-        const zones = persisted.zones.map((zone) => {
+        const legacyExtent = project.id === SERVICE_AREA_ID ? extentFromCenterSize(SERVICE_AREA_LEGACY_CENTER, 0.28, 0.21) : null
+        const legacyProject = legacyExtent ? { ...project, extent: legacyExtent } : null
+        const zones = persisted.zones.map((saved) => {
+          let zone = saved
+          if (legacyProject && Math.abs(saved.center[0] - SERVICE_AREA_LEGACY_CENTER[0]) < 0.02 && Math.abs(project.center[0] - saved.center[0]) > 0.1) {
+            const rebase = ([lon, lat]: [number, number]) => {
+              const { x, z } = lonLatToLocal(legacyProject, lon, lat)
+              return localToLonLat(project, x, z)
+            }
+            zone = { ...saved, center: rebase(saved.center), boundary: saved.boundary.map(rebase) }
+          }
           const check = checkZone(zone, persisted.constraints)
           return { ...zone, suitable: check.suitable, excludedReason: check.reason }
         })

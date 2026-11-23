@@ -408,6 +408,7 @@ export interface EnergyObjectives {
 
 /** 光储充设施实例 */
 export interface EnergyFacility {
+  model?: EnergyFacilityModel
   panelWidthM?: number
   panelDepthM?: number
   id: string
@@ -424,13 +425,22 @@ export interface EnergyFacility {
   capacityKw?: number
   /** 储能容量（kWh） */
   energyKwh?: number
-  /** 充电功率（kW） */
+  /** 设备额定功率（kW） */
   powerKw?: number
   /** 造价（万元） */
   costWan: number
   /** 年发电量（MWh，仅光伏） */
   annualMwh?: number
   status: EnergyFacilityStatus
+}
+
+export interface EnergyFacilityModel {
+  code: string
+  widthM: number
+  depthM: number
+  heightM: number
+  mounting?: 'ground' | 'roof' | 'canopy'
+  connectorCount?: number
 }
 
 /** 方案指标 */
