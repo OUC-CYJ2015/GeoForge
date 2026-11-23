@@ -1,11 +1,29 @@
 # 构建产物
 build/
 out/
+dist/
+dist-ssr/
 vcpkg_installed/
+CMakeFiles/
+CMakeCache.txt
+*.tsbuildinfo
+
+# 依赖与包管理器缓存
+node_modules/
+.pnpm-store/
+.cache/
+
+# Python 构建产物
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
 
 # IDE
 .vs/
 .vscode/
+.idea/
 CMakeUserPresets.json
 *.user
 *.sln
@@ -13,7 +31,9 @@ CMakeUserPresets.json
 
 # 临时文件
 *.log
+*.tmp
 .DS_Store
+Thumbs.db
 
 # 配置（敏感）
 .env
@@ -26,5 +46,20 @@ frontend/web/node_modules/
 frontend/web/dist/
 frontend/web/test-results/
 frontend/web/playwright-report/
+frontend/studio/node_modules/
+frontend/studio/dist/
+frontend/studio/test-results/
+frontend/studio/playwright-report/
 frontend/studio/public/imagery/yangchenghu-service-area.jpg
 frontend/studio/public/imagery/yangchenghu-service-area-5km.jpg
+
+# deliverables 构建依赖与中间产物
+deliverables/**/.build/
+deliverables/**/source/node_modules/
+
+# deliverables 超大源文件（超出 GitHub 单文件 100MB 限制，仅本地保留）
+deliverables/newenergy-master-plan/*.pptx
+deliverables/newenergy-master-plan/output/*.pptx
+
+# 截图与本地任务临时目录
+.screenshots/
