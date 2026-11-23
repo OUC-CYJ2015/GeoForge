@@ -310,6 +310,201 @@ export interface SafetyReport {
   docxUrl?: string
 }
 
+/* =============================================================
+ * 新能源总图设计（光储充微电网 · 环境识别 + 智能布局）
+ * ============================================================= */
+
+/** 候选区域类型：屋顶 / 地面 / 光伏车棚 / 停车场 */
+export type EnergyZoneKind = 'roof' | 'ground' | 'carport' | 'parking'
+
+/** 设施类型：光伏组件 / 储能柜 / 充电桩 */
+export type EnergyFacilityKind = 'pv' | 'storage' | 'charger'
+
+/** 环境数据源类型 */
+export type EnergyEnvKind = 'satellite' | 'aerial' | 'ground' | 'dem' | 'drawing'
+
+/** 设施来源状态 */
+export type EnergyFacilityStatus = 'planned' | 'recognized' | 'locked'
+
+/** 环境数据源（卫星 / 航拍 / 地面采集 / DEM / 图纸） */
+export interface EnergyEnvDataset {
+  id: string
+  name: string
+  kind: EnergyEnvKind
+  /** 分辨率描述，如 0.5 m/px */
+  resolution: string
+  /** 覆盖范围描述 */
+  coverage: string
+  status: 'ready' | 'analyzing' | 'done' | 'failed'
+  /** 识别置信度 0-1 */
+  confidence: number
+  note?: string
+}
+
+/** 环境识别得到的候选布置区域 */
+export interface EnergyZone {
+  id: string
+  name: string
+  kind: EnergyZoneKind
+  /** 区域中心（WGS84） */
+  center: [number, number]
+  /** 区域多边形边界（WGS84，顺时针） */
+  boundary: Array<[number, number]>
+  /** 有效面积 m² */
+  areaM2: number
+  /** 坡度（度） */
+  slopeDeg: number
+  /** 遮挡率 0-1（建筑 / 树木 / 地形） */
+  shadingRatio: number
+  /** 建筑密度 0-1 */
+  buildingDensity: number
+  /** 适宜性综合评分 0-100 */
+  score: number
+  /** 是否满足当前约束 */
+  suitable: boolean
+  /** 识别来源 */
+  source: 'satellite' | 'aerial' | 'ground' | 'drawing'
+  /** 不适宜原因 */
+  excludedReason?: string
+  /** 是否参与当前布局 */
+  enabled: boolean
+}
+
+/** 设计约束条件 */
+export interface EnergyConstraints {
+  panelWidthM?: number
+  panelDepthM?: number
+  roofSetbackM?: number
+  roofAzimuthDeg?: number
+  /** 组件倾角（度） */
+  tiltDeg: number
+  /** 阵列行间距（米） */
+  rowSpacingM: number
+  /** 最大可布置坡度（度） */
+  maxSlopeDeg: number
+  /** 最小可布置面积（m²） */
+  minAreaM2: number
+  /** 并网容量上限（kW） */
+  gridCapacityKw: number
+  /** 充电车位占比 0-1 */
+  chargerRatio: number
+  /** 仅屋顶布置 */
+  roofOnly: boolean
+  /** 投资上限（万元） */
+  maxInvestmentWan: number
+}
+
+/** 设计目标权重（0-100） */
+export interface EnergyObjectives {
+  /** 能源利用效率 */
+  efficiency: number
+  /** 系统成本控制 */
+  cost: number
+  /** 稳定性与可持续性 */
+  stability: number
+  /** 投资回报 */
+  roi: number
+}
+
+/** 光储充设施实例 */
+export interface EnergyFacility {
+  panelWidthM?: number
+  panelDepthM?: number
+  id: string
+  kind: EnergyFacilityKind
+  name: string
+  zoneId: string
+  lon: number
+  lat: number
+  /** 朝向（度，正北为 0，顺时针） */
+  rotationDeg: number
+  /** 光伏倾角（度） */
+  tiltDeg?: number
+  /** 光伏装机（kWp） */
+  capacityKw?: number
+  /** 储能容量（kWh） */
+  energyKwh?: number
+  /** 充电功率（kW） */
+  powerKw?: number
+  /** 造价（万元） */
+  costWan: number
+  /** 年发电量（MWh，仅光伏） */
+  annualMwh?: number
+  status: EnergyFacilityStatus
+}
+
+/** 方案指标 */
+export interface EnergyMetrics {
+  /** 光伏装机 kWp */
+  pvCapacityKwp: number
+  /** 储能容量 kWh */
+  storageKwh: number
+  /** 充电桩数量 */
+  chargerCount: number
+  /** 年发电量 MWh */
+  annualYieldMwh: number
+  /** 自发自用比例 0-1 */
+  selfConsumptionRatio: number
+  /** 阴影损失率 0-1 */
+  shadowLossRatio: number
+  /** 总投资（万元） */
+  capexWan: number
+  /** 平准化度电成本（元/kWh） */
+  lcoe: number
+  /** 内部收益率 0-1 */
+  irr: number
+  /** 静态投资回收期（年） */
+  paybackYears: number
+  /** 全生命周期投资回报率 0-1 */
+  roiRatio: number
+  /** 年减排量（吨 CO₂） */
+  co2Tons: number
+  /** 设施覆盖率 0-1 */
+  coverageRatio: number
+  /** 综合评分 0-100 */
+  score: number
+}
+
+/** 布局方案 */
+export interface EnergyScheme {
+  id: string
+  projectId: string
+  name: string
+  /** 策略说明 */
+  strategy: string
+  constraints: EnergyConstraints
+  objectives: EnergyObjectives
+  facilities: EnergyFacility[]
+  metrics: EnergyMetrics
+  createdAt: number
+  /** 是否为推荐方案 */
+  recommended: boolean
+}
+
+/** 图纸识别得到的符号条目 */
+export interface EnergyRecognitionItem {
+  id: string
+  kind: EnergyFacilityKind
+  label: string
+  count: number
+  /** 置信度 0-1 */
+  confidence: number
+  /** 图纸归一化包围盒 [x, y, w, h]（0-1） */
+  bbox: [number, number, number, number]
+  /** 识别容量描述 */
+  capacityText: string
+}
+
+/** 图纸识别结果 */
+export interface EnergyRecognitionResult {
+  drawingId: string
+  drawingName: string
+  scannedAt: number
+  items: EnergyRecognitionItem[]
+  /** 整体置信度 0-1 */
+  totalConfidence: number
+}
+
 export type ProjectStatus = 'draft' | 'downloading' | 'ready' | 'failed'
 
 export interface TerrainParams {
@@ -330,8 +525,13 @@ export interface TerrainParams {
   }
 }
 
+/** 产品线：新能源总图设计系统 / 公路安全性评价系统 */
+export type ProductMode = 'newenergy' | 'highway'
+
 export interface Project {
   id: string
+  /** 所属产品线，项目只在对应系统内可见 */
+  system: ProductMode
   /** 项目编号，如 GF-2026-041 */
   code: string
   name: string
@@ -411,7 +611,7 @@ export type RoleKey =
   | 'viewer'               // 只读查看者 · 纯只读
 
 /** 业务域（工程师角色按项目裁剪） */
-export type DomainKey = 'drawings' | 'models' | 'simulation' | 'safety'
+export type DomainKey = 'drawings' | 'models' | 'simulation' | 'safety' | 'newenergy'
 
 /** 单个业务域的权限开关 */
 export interface DomainGrants {
@@ -419,6 +619,7 @@ export interface DomainGrants {
   models: boolean
   simulation: boolean
   safety: boolean
+  newenergy: boolean
 }
 
 /** 项目级角色与业务域裁剪（用户在某个项目上的实际身份） */
@@ -505,6 +706,13 @@ export const PERMS = {
   'safety.delete_report': '删除报告',
   'safety.export_pdf': '导出 PDF',
   'safety.export_json': '导出 JSON',
+  // —— 新能源总图设计 ——
+  'newenergy.view': '查看新能源总图',
+  'newenergy.analyze_env': '环境识别与分析',
+  'newenergy.generate_layout': '生成/优化布局方案',
+  'newenergy.edit_layout': '调整设计约束',
+  'newenergy.import_drawing': '图纸识别并导入',
+  'newenergy.export_scheme': '导出总图方案',
   // —— 项目基础 ——
   'project.view': '查看项目基础信息',
   'project.download_terrain': '下载地形/影像',

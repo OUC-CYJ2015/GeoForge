@@ -72,6 +72,8 @@ export class TerrainScene {
   private readonly container: HTMLElement
   private readonly material: THREE.ShaderMaterial
   private readonly terrainGroup = new THREE.Group()
+  /** 业务图层挂载点（随地形高程夸张一起缩放） */
+  readonly overlayRoot = new THREE.Group()
   private readonly raycaster = new THREE.Raycaster()
   private readonly pointer = new THREE.Vector2()
   private readonly clock = new THREE.Clock()
@@ -158,6 +160,8 @@ export class TerrainScene {
 
     this.material = createTerrainMaterial()
     this.scene.add(this.terrainGroup)
+    this.overlayRoot.name = '业务图层'
+    this.terrainGroup.add(this.overlayRoot)
 
     const accent = 0xf2a33c
     this.boundaryLine = new THREE.Line(
@@ -390,6 +394,107 @@ export class TerrainScene {
     return this.terrainData ? [this.terrainData.minElev, this.terrainData.maxElev] : null
   }
 
+  /** 当前地形对应的经纬度范围 */
+  get terrainExtent(): Extent {
+    return this.options.extent
+  }
+
+  /** 地形在局部米制坐标中的尺寸 */
+  get terrainSize(): { widthM: number; heightM: number } {
+    return { widthM: this.terrainWidth, heightM: this.terrainHeight }
+  }
+
+  /** 太阳方向（世界系单位向量，X 东 / Y 天顶 / Z 南） */
+  get sunDirection(): THREE.Vector3 {
+    return this.sunClock.sunDirection
+  }
+
+  /** 经纬度 → 场景局部米制坐标（X 东 / Z 南） */
+  lonLatToLocal(lon: number, lat: number): { x: number; z: number } {
+    const ext = this.options.extent
+    const widthM = Math.max(1, this.terrainWidth)
+    const heightM = Math.max(1, this.terrainHeight)
+    return {
+      x: ((lon - ext.west) / (ext.east - ext.west) - 0.5) * widthM,
+      z: (0.5 - (lat - ext.south) / (ext.north - ext.south)) * heightM,
+    }
+  }
+
+  /** 场景局部米制坐标 → 经纬度 */
+  localToLonLat(x: number, z: number): { lon: number; lat: number } {
+    const ext = this.options.extent
+    const widthM = Math.max(1, this.terrainWidth)
+    const heightM = Math.max(1, this.terrainHeight)
+    return {
+      lon: ext.west + (x / widthM + 0.5) * (ext.east - ext.west),
+      lat: ext.north - (z / heightM + 0.5) * (ext.north - ext.south),
+    }
+  }
+
+  /** 采样地形表面高程（局部米制坐标，未乘高程夸张） */
+  sampleGroundHeightLocal(x: number, z: number): number {
+    const data = this.terrainData
+    if (!data) return 0
+    if (data.kind === 'demo') {
+      const grid = Math.round(Math.sqrt(data.positions.length / 3))
+      if (grid < 2) return 0
+      const tx = THREE.MathUtils.clamp((x / data.widthM + 0.5) * (grid - 1), 0, grid - 1)
+      const tz = THREE.MathUtils.clamp((z / data.heightM + 0.5) * (grid - 1), 0, grid - 1)
+      const i0 = Math.floor(tx)
+      const j0 = Math.floor(tz)
+      const i1 = Math.min(grid - 1, i0 + 1)
+      const j1 = Math.min(grid - 1, j0 + 1)
+      const fx = tx - i0
+      const fz = tz - j0
+      const y = (i: number, j: number) => data.positions[(j * grid + i) * 3 + 1]
+      const y00 = y(i0, j0)
+      const y10 = y(i1, j0)
+      const y01 = y(i0, j1)
+      const y11 = y(i1, j1)
+      return y00 * (1 - fx) * (1 - fz) + y10 * fx * (1 - fz) + y01 * (1 - fx) * fz + y11 * fx * fz
+    }
+    return this.groundHeightAt(x, z) / Math.max(0.01, this.exaggeration)
+  }
+
+  /** 画布 DOM 元素（供业务层挂接拾取与拖拽交互） */
+  get domElement(): HTMLCanvasElement {
+    return this.renderer.domElement
+  }
+
+  /** 拾取指定对象集合（支持 InstancedMesh，命中结果按距离排序） */
+  raycastAt(clientX: number, clientY: number, objects: THREE.Object3D[]): THREE.Intersection[] {
+    if (!objects.length) return []
+    this.raycaster.setFromCamera(this.ndcFromClient(clientX, clientY), this.camera)
+    return this.raycaster.intersectObjects(objects, true)
+  }
+
+  /** 屏幕坐标拾取地形表面，返回局部米制 XZ 与经纬度 */
+  pickTerrainPoint(
+    clientX: number,
+    clientY: number,
+  ): { x: number; z: number; lon: number; lat: number } | null {
+    if (!this.terrainMesh) return null
+    this.raycaster.setFromCamera(this.ndcFromClient(clientX, clientY), this.camera)
+    const hit = this.raycaster.intersectObject(this.terrainMesh, false)[0]
+    if (!hit) return null
+    const { lon, lat } = this.localToLonLat(hit.point.x, hit.point.z)
+    return { x: hit.point.x, z: hit.point.z, lon, lat }
+  }
+
+  /** 拖拽实体时临时关闭相机交互 */
+  setControlsEnabled(on: boolean) {
+    this.controls.enabled = on
+    if (!on) this.controls.autoRotate = false
+  }
+
+  private ndcFromClient(clientX: number, clientY: number) {
+    const rect = this.renderer.domElement.getBoundingClientRect()
+    return new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    )
+  }
+
   clearImagery() {
     this.imagery?.dispose()
     this.imagery = null
@@ -570,6 +675,11 @@ export class TerrainScene {
     this.controls.autoRotate = on
   }
 
+  /** 场址标记显隐 */
+  setMarkerVisible(on: boolean) {
+    this.marker.visible = on
+  }
+
   /** 复位到进入场景时的默认机位（低空无人机视角） */
   resetCamera() {
     this.setCameraPreset('drone', false)
@@ -590,6 +700,28 @@ export class TerrainScene {
       to: pose,
       elapsed: 0,
       duration: 1100,
+    }
+  }
+
+  /** 聚焦到指定经纬度（用于候选区域定位） */
+  focusLonLat(lon: number, lat: number, distance = 420, animate = true) {
+    const { x, z } = this.lonLatToLocal(lon, lat)
+    const ground = this.sampleGroundHeightLocal(x, z) * this.exaggeration
+    const target = new THREE.Vector3(x, ground, z)
+    const position = new THREE.Vector3(x + distance * 0.42, ground + distance * 0.55, z + distance * 0.68)
+    this.controls.autoRotate = false
+    if (!animate) {
+      this.flight = null
+      this.camera.position.copy(position)
+      this.controls.target.copy(target)
+      this.controls.update()
+      return
+    }
+    this.flight = {
+      from: { position: this.camera.position.clone(), target: this.controls.target.clone() },
+      to: { position, target },
+      elapsed: 0,
+      duration: 900,
     }
   }
 

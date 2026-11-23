@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
 import { useAuthStore } from '@/stores/auth'
+import { MODE_HOME_ROUTE, useSystemStore } from '@/stores/system'
 import { APP_CONFIG } from '@/config/app'
 import ToastHost from '@/components/ToastHost.vue'
 
@@ -10,7 +11,9 @@ const route = useRoute()
 const router = useRouter()
 const store = useProjectsStore()
 const auth = useAuthStore()
+const system = useSystemStore()
 store.init()
+system.init()
 
 function logout() {
   auth.logout()
@@ -19,7 +22,8 @@ function logout() {
 
 const sceneTarget = computed(() => {
   const first = store.sorted[0]
-  return first ? { name: 'scene', params: { id: first.id } } : { name: 'library' }
+  if (!first) return { name: 'library' }
+  return { name: MODE_HOME_ROUTE[system.mode], params: { id: first.id } }
 })
 
 const isDashboard = computed(() => route.name === 'library')
@@ -105,7 +109,7 @@ function newProject() {
     <main class="page" :class="{ 'page--full': isDashboard }">
       <router-view v-slot="{ Component }">
         <transition name="fade" mode="out-in" :duration="220">
-          <component :is="Component" />
+          <component :is="Component" :key="$route.fullPath" />
         </transition>
       </router-view>
     </main>

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useAuthStore, ROLE_META } from '@/stores/auth'
+import { useSystemStore } from '@/stores/system'
 import { PERMS } from '@/types'
-import type { PermissionKey, RoleKey } from '@/types'
+import type { PermissionKey, ProductMode, RoleKey } from '@/types'
 import { toast } from '@/lib/toast'
 
 const auth = useAuthStore()
+const system = useSystemStore()
+system.init()
 
 const roleKeys = Object.keys(ROLE_META) as RoleKey[]
 const selectedRole = ref<RoleKey>('system_admin')
@@ -23,26 +26,33 @@ interface PermGroup {
   label: string
   hint: string
   perms: PermissionKey[]
+  /** 仅在这些产品线展示；不填表示两个系统通用 */
+  modes?: ProductMode[]
 }
 
+const HIGHWAY_ONLY: ProductMode[] = ['highway']
+
 /** 功能模块 → 权限项 */
-const GROUPS: PermGroup[] = [
+const PERM_GROUPS: PermGroup[] = [
   {
     key: 'drawings',
     label: '图纸管理',
     hint: '图纸上传、解析与分类维护',
+    modes: HIGHWAY_ONLY,
     perms: ['drawings.view', 'drawings.upload', 'drawings.parse', 'drawings.edit_category', 'drawings.delete'],
   },
   {
     key: 'models',
     label: '三维模型',
     hint: '建模、参数编辑与场景同步',
+    modes: HIGHWAY_ONLY,
     perms: ['models.view', 'models.create', 'models.edit', 'models.delete', 'models.sync_scene'],
   },
   {
     key: 'simulation',
     label: '驾驶仿真',
     hint: '工况生成与 L4 仿真运行',
+    modes: HIGHWAY_ONLY,
     perms: [
       'simulation.view',
       'simulation.generate_scenario',
@@ -55,6 +65,7 @@ const GROUPS: PermGroup[] = [
     key: 'safety',
     label: '安全评价',
     hint: '报告生成、编辑与导出',
+    modes: HIGHWAY_ONLY,
     perms: [
       'safety.view',
       'safety.generate_report',
@@ -62,6 +73,20 @@ const GROUPS: PermGroup[] = [
       'safety.delete_report',
       'safety.export_pdf',
       'safety.export_json',
+    ],
+  },
+  {
+    key: 'newenergy',
+    label: '新能源总图',
+    hint: '环境识别、智能布局、图纸识别与方案导出',
+    modes: ['newenergy'],
+    perms: [
+      'newenergy.view',
+      'newenergy.analyze_env',
+      'newenergy.generate_layout',
+      'newenergy.edit_layout',
+      'newenergy.import_drawing',
+      'newenergy.export_scheme',
     ],
   },
   {
@@ -74,6 +99,7 @@ const GROUPS: PermGroup[] = [
     key: 'approval',
     label: '审批流程',
     hint: '图纸合规、模型就绪与报告闭环审批',
+    modes: HIGHWAY_ONLY,
     perms: ['approval.drawings_compliance', 'approval.model_readiness', 'approval.safety_report'],
   },
   {
@@ -90,10 +116,15 @@ const GROUPS: PermGroup[] = [
   },
 ]
 
+/** 只展示当前产品线相关的权限组 */
+const groups = computed(() =>
+  PERM_GROUPS.filter((g) => !g.modes || g.modes.includes(system.mode)),
+)
+
 const currentPerms = computed(() => new Set(auth.rolePerms[selectedRole.value] ?? []))
-const totalPerms = computed(() => GROUPS.reduce((s, g) => s + g.perms.length, 0))
+const totalPerms = computed(() => groups.value.reduce((s, g) => s + g.perms.length, 0))
 const selectedCount = computed(
-  () => GROUPS.reduce((s, g) => s + g.perms.filter((p) => currentPerms.value.has(p)).length, 0),
+  () => groups.value.reduce((s, g) => s + g.perms.filter((p) => currentPerms.value.has(p)).length, 0),
 )
 
 function isOn(p: PermissionKey) {
@@ -169,7 +200,7 @@ function resetRole() {
         </div>
 
         <div class="perm-groups">
-          <div v-for="g in GROUPS" :key="g.key" class="perm-group">
+          <div v-for="g in groups" :key="g.key" class="perm-group">
             <div class="perm-group__head">
               <div>
                 <h4 class="perm-group__title">{{ g.label }}</h4>

@@ -28,7 +28,7 @@ export interface AppConfig {
   loginBg?: string
 }
 
-const STORAGE_KEY = 'geoforge.studio.appConfig.v2'
+const STORAGE_KEY = 'geoforge.studio.appConfig.v3'
 
 function loadOverride(): Partial<AppConfig> | null {
   try {
@@ -42,12 +42,12 @@ function loadOverride(): Partial<AppConfig> | null {
   return null
 }
 
-/** 默认系统标题 —— 当前分支定位：公路安全性评价系统 */
+/** 默认系统标题 —— 当前分支定位：新能源总图设计系统 */
 const DEFAULTS: AppConfig = {
-  name: '公路安全性评价系统',
-  shortName: '安全评价平台',
-  brandMark: '🛡',
-  subtitle: '图纸管理 · 三维建模 · L4 自动驾驶仿真 · 综合安全评价',
+  name: '新能源总图设计系统',
+  shortName: '新能源总图',
+  brandMark: '☀',
+  subtitle: '环境识别 · 智能布局 · 三维校核 · 光储充微电网一体化设计',
 }
 
 const override = loadOverride()

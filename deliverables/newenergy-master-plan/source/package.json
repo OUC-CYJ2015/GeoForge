@@ -1,0 +1,19 @@
+{
+  "name": "geoforge-ne-ppt-20261119",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "fontkit": "^3.0.0",
+    "linebreak": "^2.0.0",
+    "pptxgenjs": "^4.0.1",
+    "skia-canvas": "^4.0.1"
+  }
+}

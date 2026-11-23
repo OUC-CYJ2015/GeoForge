@@ -18,7 +18,7 @@ const TOKEN_KEY = 'geoforge.studio.auth.token.v1'
  *  每个角色的权限以数组列出，运行时转 Set 做 O(1) 判定
  * ---------------------------------------------------------------------- */
 
-/** 工程师「完整」权限（四个业务域全开，后续按项目 DomainGrants 裁剪） */
+/** 工程师「完整」权限（五个业务域全开，后续按项目 DomainGrants 裁剪） */
 const ENGINEER_ALL: PermissionKey[] = [
   // 图纸
   'drawings.view', 'drawings.upload', 'drawings.parse', 'drawings.edit_category', 'drawings.delete',
@@ -28,6 +28,9 @@ const ENGINEER_ALL: PermissionKey[] = [
   'simulation.view', 'simulation.generate_scenario', 'simulation.run', 'simulation.cancel', 'simulation.delete',
   // 安全
   'safety.view', 'safety.generate_report', 'safety.edit_report', 'safety.delete_report', 'safety.export_pdf', 'safety.export_json',
+  // 新能源总图
+  'newenergy.view', 'newenergy.analyze_env', 'newenergy.generate_layout', 'newenergy.edit_layout',
+  'newenergy.import_drawing', 'newenergy.export_scheme',
   // 项目基础
   'project.view', 'project.download_terrain', 'project.manage_config',
 ]
@@ -38,6 +41,7 @@ const DOMAIN_PERMS: Record<DomainKey, PermissionKey[]> = {
   models: ['models.create', 'models.edit', 'models.delete', 'models.sync_scene'],
   simulation: ['simulation.generate_scenario', 'simulation.run', 'simulation.cancel', 'simulation.delete'],
   safety: ['safety.generate_report', 'safety.edit_report', 'safety.delete_report'],
+  newenergy: ['newenergy.analyze_env', 'newenergy.generate_layout', 'newenergy.edit_layout', 'newenergy.import_drawing'],
 }
 
 /** 只读类权限（viewer / owner / regulator 共用） */
@@ -46,6 +50,7 @@ const VIEW_ONLY: PermissionKey[] = [
   'models.view',
   'simulation.view',
   'safety.view',
+  'newenergy.view',
   'safety.export_pdf',
   'safety.export_json',
   'project.view',
@@ -259,8 +264,14 @@ function loadPasswords(): Record<string, string> {
  *  Demo 虚拟用户池（7 个典型用户 · 覆盖所有角色）
  * ---------------------------------------------------------------------- */
 
-function mkDomains(drawings = true, models = true, simulation = true, safety = true): DomainGrants {
-  return { drawings, models, simulation, safety }
+function mkDomains(
+  drawings = true,
+  models = true,
+  simulation = true,
+  safety = true,
+  newenergy = true,
+): DomainGrants {
+  return { drawings, models, simulation, safety, newenergy }
 }
 
 const PROJECT_QILIAN = 'gf-g92-jiaxing'   // G92 杭州湾环线高速 · 嘉兴枢纽互通群
@@ -462,7 +473,7 @@ export const useAuthStore = defineStore('auth', {
         }
         // —— engineer 角色裁剪 ——
         const grants = new Set<PermissionKey>(base)
-        const domains = pr.domains ?? mkDomains()
+        const domains = { ...mkDomains(), ...(pr.domains ?? {}) }
         ;(Object.keys(DOMAIN_PERMS) as DomainKey[]).forEach((d) => {
           if (!domains[d]) {
             DOMAIN_PERMS[d].forEach((p) => grants.delete(p))

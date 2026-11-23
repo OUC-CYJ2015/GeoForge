@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=1600,height=900" />
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:1600px;height:900px;overflow:hidden;font-family:"Microsoft YaHei",Arial,sans-serif;color:#fff}body{background:#071946 url('../assets/template-bg.png') center/cover no-repeat}.shade{position:absolute;inset:0;background:linear-gradient(90deg,rgba(4,13,48,.93),rgba(8,34,82,.84) 55%,rgba(4,15,54,.92))}.page{position:relative;width:100%;height:100%;padding:34px 70px 52px}.top{height:82px;display:flex;align-items:flex-start;justify-content:space-between}.title{display:flex;gap:17px;align-items:center;font-size:35px;font-weight:700}.bar{width:10px;height:44px;background:#7ba8e6}.logo{width:250px;height:auto;margin-top:4px}.subtitle{position:absolute;left:98px;top:93px;color:#8edff2;font-size:16px;letter-spacing:1.2px}.canvas{position:absolute;left:70px;right:70px;top:150px;bottom:58px;display:grid;grid-template-columns:210px 1fr;gap:20px}.rail{display:grid;grid-template-rows:repeat(5,1fr);gap:12px}.rail .label{border-left:6px solid #05d9f6;background:rgba(13,54,108,.72);display:flex;flex-direction:column;justify-content:center;padding:0 22px}.rail strong{font-size:21px}.rail span{font-size:12px;color:#a7c9e9;margin-top:7px;letter-spacing:.8px}.layers{display:grid;grid-template-rows:1.05fr 1.15fr 1fr 1fr .8fr;gap:12px}.layer{position:relative;border:1px solid rgba(111,182,235,.5);background:rgba(7,38,86,.62);padding:18px 24px;display:flex;align-items:center;gap:18px}.layer:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:#19e2f3}.layer.engine{background:linear-gradient(90deg,rgba(4,65,110,.78),rgba(8,35,86,.72));border-color:#16d8ef}.nodes{display:flex;align-items:stretch;gap:14px;width:100%}.node{flex:1;min-width:0;border-top:2px solid #46dff2;background:rgba(10,63,117,.58);padding:13px 16px}.node b{display:block;font-size:18px;margin-bottom:7px}.node p{margin:0;color:#b9d3eb;font-size:12.5px;line-height:1.55}.node.accent{border-top-color:#ffca43;background:rgba(69,62,81,.5)}.node.accent b{color:#ffd45b}.core{width:250px;flex:none}.core h2{margin:0 0 7px;font-size:23px;color:#53edff}.core p{margin:0;color:#a9cae6;font-size:13px;line-height:1.5}.tag{position:absolute;right:16px;top:12px;color:#57e9f8;font-size:11px;letter-spacing:1.5px}.footer{position:absolute;left:70px;right:70px;bottom:22px;display:flex;justify-content:space-between;color:#7fa5cf;font-size:11px;letter-spacing:1px}
+</style>
+</head>
+<body><div class="shade"></div><main class="page">
+<header class="top"><div class="title"><i class="bar"></i><span>总体业务与技术架构</span></div><img class="logo" src="../assets/template-logo.png" /></header>
+<div class="subtitle">以智能设计为主线，以 BIM+GIS 三维数字底座支撑空间分析、方案生成与成果交付</div>
+<section class="canvas">
+  <aside class="rail">
+    <div class="label"><strong>业务应用层</strong><span>DESIGN WORKBENCH</span></div>
+    <div class="label"><strong>智能设计层</strong><span>AI & OPTIMIZATION</span></div>
+    <div class="label"><strong>BIM+GIS 引擎层</strong><span>3D DIGITAL FOUNDATION</span></div>
+    <div class="label"><strong>数据治理层</strong><span>UNIFIED SPATIAL DATA</span></div>
+    <div class="label"><strong>基础设施层</strong><span>PLATFORM & SECURITY</span></div>
+  </aside>
+  <div class="layers">
+    <div class="layer"><div class="nodes">
+      <div class="node"><b>项目与站址管理</b><p>多站点模板、坐标基准、项目权限与版本</p></div>
+      <div class="node"><b>光储充总图设计</b><p>候选区复核、设施排布、参数调整与方案比选</p></div>
+      <div class="node"><b>三维评审与交付</b><p>场景漫游、冲突复核、指标看板与成果导出</p></div>
+    </div></div>
+    <div class="layer engine"><div class="core"><h2>智能设计引擎</h2><p>把设计目标、规范约束与环境条件转化为可执行的布局问题</p></div><div class="nodes">
+      <div class="node accent"><b>环境智能识别</b><p>建筑、屋顶、停车区、坡度、遮挡及禁建区</p></div>
+      <div class="node accent"><b>多目标布局优化</b><p>效率、成本、稳定性、空间利用与投资回报</p></div>
+      <div class="node accent"><b>动态重算与解释</b><p>影响域分析、局部重排、指标联动及原因说明</p></div>
+    </div><span class="tag">CORE CAPABILITY</span></div>
+    <div class="layer"><div class="core"><h2>BIM+GIS 建模引擎</h2><p>统一二维、三维与业务对象的空间关系</p></div><div class="nodes">
+      <div class="node"><b>GIS 空间底座</b><p>坐标转换、影像地形、空间量算与适宜性分析</p></div>
+      <div class="node"><b>BIM 参数化建模</b><p>光伏组件、支架、储能柜、充电桩与附属设施</p></div>
+      <div class="node"><b>三维仿真校核</b><p>阴影、净距、空间占用、碰撞与可视化分析</p></div>
+    </div></div>
+    <div class="layer"><div class="nodes">
+      <div class="node"><b>遥感与航测</b><p>卫星影像、无人机正射与倾斜摄影</p></div>
+      <div class="node"><b>测绘与地形</b><p>点云、DEM、地面采集与控制点</p></div>
+      <div class="node"><b>设计与业务数据</b><p>DWG/PDF、设备参数、负荷、电价及规则库</p></div>
+      <div class="node"><b>数据质量与版本</b><p>配准、清洗、置信度、血缘和更新管理</p></div>
+    </div></div>
+    <div class="layer"><div class="nodes">
+      <div class="node"><b>微服务与任务调度</b><p>异步计算、资源配额、失败重试</p></div>
+      <div class="node"><b>安全与权限</b><p>身份认证、项目隔离、操作审计</p></div>
+      <div class="node"><b>部署与集成</b><p>私有化部署、接口服务、国产化适配</p></div>
+    </div></div>
+  </div>
+</section><footer class="footer"><span>新能源总图设计系统 · 初步技术方案</span><span>DELAUNEY</span></footer>
+</main></body></html>

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
 import { useAuthStore, ROLE_META } from '@/stores/auth'
+import { MODE_HOME_ROUTE, useSystemStore } from '@/stores/system'
 import { APP_CONFIG } from '@/config/app'
 import type { PlaceResult, Project, ProjectStatus } from '@/types'
 import DashboardMap from '@/components/DashboardMap.vue'
@@ -15,7 +16,9 @@ import { toast } from '@/lib/toast'
 const router = useRouter()
 const store = useProjectsStore()
 const auth = useAuthStore()
+const system = useSystemStore()
 store.init()
+system.init()
 
 const mapRef = ref<InstanceType<typeof DashboardMap> | null>(null)
 const drawerOpen = ref(window.innerWidth >= 1100)
@@ -80,7 +83,15 @@ function select(id: string) {
 }
 
 function openProject(id: string) {
-  router.push({ name: 'scene', params: { id } })
+  router.push({ name: MODE_HOME_ROUTE[system.mode], params: { id } })
+}
+
+/** 切换产品线：项目库、品牌与默认入口同步切换 */
+function switchSystem() {
+  system.toggle()
+  selectedId.value = projects.value[0]?.id ?? null
+  nextTick(() => mapRef.value?.fitProjects())
+  toast(`已切换到「${system.preset.label}」`, 'ok')
 }
 
 function onPlaceSelect(result: PlaceResult) {
@@ -167,6 +178,15 @@ function logout() {
       </div>
 
       <div class="actions">
+        <button
+          class="btn btn--ghost btn--sm sys-switch"
+          type="button"
+          :title="`切换到「${system.isNewEnergy ? '公路安全性评价系统' : '新能源总图设计系统'}」`"
+          @click="switchSystem"
+        >
+          ⇄ {{ system.isNewEnergy ? '公路安全评价' : '新能源总图' }}
+        </button>
+
         <span class="service" :class="{ 'is-online': store.serviceOnline }">
           <i />{{ store.serviceOnline ? 'SERVICE' : 'DEMO' }}
         </span>

@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import type {
+  ProductMode,
   Project,
   TerrainParams,
   Extent,
@@ -22,6 +23,9 @@ import {
 } from '@/lib/geo'
 import { countTiles, createServiceProject, fetchServiceProject, probeService } from '@/lib/api'
 import { putFile, getFile, deleteFile, revokeBlobUrl } from '@/lib/fileStore'
+import { useSystemStore } from '@/stores/system'
+
+import { SERVICE_AREA_ID } from '@/lib/newenergy/serviceArea'
 
 const STORE_KEY = 'geoforge.studio.projects.v3'
 const DRAWINGS_KEY = 'geoforge.studio.drawings.v2'
@@ -44,6 +48,8 @@ const DEFAULT_PARAMS: TerrainParams = {
 
 interface SeedInput {
   id: string
+  /** 不传时按公路系统处理 */
+  system?: ProductMode
   code: string
   name: string
   subtitle: string
@@ -68,6 +74,7 @@ function makeProject(seed: SeedInput): Project {
   const imageTiles = params.includeImagery ? countTiles(extent, params.imageLevel) : 0
   return {
     id: seed.id,
+    system: seed.system ?? 'highway',
     code: seed.code,
     name: seed.name,
     subtitle: seed.subtitle,
@@ -92,9 +99,52 @@ function makeProject(seed: SeedInput): Project {
   }
 }
 
+/** 新能源总图分支主推站址：南京江宁光储充示范园区 */
+function nanjingEnergyProject(): Project {
+  return makeProject({
+    id: 'gf-nanjing-jiangning',
+    system: 'newenergy',
+    code: 'GF-2026-071',
+    name: '南京江宁 · 光储充微电网示范园区',
+    subtitle: '江宁开发区 · 厂区屋顶 + 地面光伏 · 用户侧储能 · 直流快充站',
+    center: [118.8399, 31.9539],
+    widthKm: 2.8,
+    heightKm: 2.4,
+    crs: 'cgcs2000_gk',
+    zone: 40,
+    baseElevation: 14,
+    relief: 16,
+    tags: ['新能源', '光储充', '微电网', '南京', '园区'],
+    createdAt: Date.now() - 1000 * 60 * 20,
+  })
+}
+
+function serviceAreaProject(): Project {
+  return makeProject({
+    id: SERVICE_AREA_ID,
+    system: 'newenergy',
+    code: 'GF-2026-SA01',
+    name: '高速公路服务区（演示）',
+    subtitle: '服务大厅屋顶光伏 · 停车区充电与光伏雨棚 · 独立储能电站',
+    center: [118.93, 31.91],
+    widthKm: 0.28,
+    heightKm: 0.21,
+    crs: 'cgcs2000_gk',
+    zone: 40,
+    baseElevation: 15,
+    relief: 0,
+    tags: ['新能源', '高速公路', '服务区', '演示'],
+    createdAt: Date.now(),
+  })
+}
+
 function seedProjects(): Project[] {
   const now = Date.now()
   return [
+    // —— 0. 南京江宁 · 光储充微电网示范园区（新能源总图主推站址）——
+    serviceAreaProject(),
+    nanjingEnergyProject(),
+
     // —— 1. G92 杭州湾环线高速 · 嘉兴互通群 ——
     // 真实场景：G92 嘉兴枢纽互通（接 S12 常嘉高速、S11 乍嘉苏高速）
     // 3 路交叉 + 多条匝道汇入汇出，是高速主线安全评价的典型场景
@@ -246,7 +296,11 @@ export const useProjectsStore = defineStore('projects', {
   getters: {
     // ---- Project ----
     byId: (state) => (id: string) => state.projects.find((p) => p.id === id) ?? null,
-    sorted: (state) => [...state.projects].sort((a, b) => b.updatedAt - a.updatedAt),
+    // 项目库按当前产品线隔离：新能源总图 / 公路安全评价互不混排
+    sorted: (state) => {
+      const mode = useSystemStore().mode
+      return state.projects.filter((p) => p.system === mode).sort((a, b) => b.updatedAt - a.updatedAt)
+    },
     // ---- Models / Scenarios / Runs / Reports ----
     modelsFor: (state) => (projectId: string) =>
       state.models.filter((m) => m.projectId === projectId).sort((a, b) => b.updatedAt - a.updatedAt),
@@ -259,7 +313,8 @@ export const useProjectsStore = defineStore('projects', {
     drawingsFor: (state) => (projectId: string) =>
       state.drawings.filter((d) => d.projectId === projectId),
     stats: (state) => {
-      const list = state.projects
+      const mode = useSystemStore().mode
+      const list = state.projects.filter((p) => p.system === mode)
       const ready = list.filter((p) => p.status === 'ready')
       return {
         total: list.length,
@@ -300,7 +355,21 @@ export const useProjectsStore = defineStore('projects', {
      * ============================================================ */
     init() {
       if (this.loaded) return
-      this.projects = loadLS<Project>(STORE_KEY) ?? seedProjects()
+      const stored = loadLS<Project>(STORE_KEY)
+      this.projects = stored ?? seedProjects()
+      // 版本隔离迁移：为历史项目补齐所属产品线
+      for (const p of this.projects) {
+        if (!p.system) {
+          p.system = p.id === 'gf-nanjing-jiangning' || p.tags.includes('新能源') ? 'newenergy' : 'highway'
+        }
+      }
+      // 老数据迁移：补入南京江宁新能源示范站址
+      if (stored && !this.projects.some((p) => p.id === 'gf-nanjing-jiangning')) {
+        this.projects.unshift(nanjingEnergyProject())
+      }
+      if (!this.projects.some((p) => p.id === SERVICE_AREA_ID)) {
+        this.projects.unshift(serviceAreaProject())
+      }
       this.drawings = loadLS<Drawing>(DRAWINGS_KEY) ?? seedDrawings(this.projects)
       this.models = loadLS<RoadModel>(MODELS_KEY) ?? seedModels(this.projects)
       this.scenarios = loadLS<SimScenario>(SCENARIOS_KEY) ?? seedScenarios(this.projects)
@@ -348,6 +417,8 @@ export const useProjectsStore = defineStore('projects', {
      * ============================================================ */
     create(input: {
       name: string
+      /** 不传时归属当前产品线 */
+      system?: ProductMode
       subtitle?: string
       center: [number, number]
       widthKm: number
@@ -365,6 +436,7 @@ export const useProjectsStore = defineStore('projects', {
       const serial = String(62 + this.projects.length).padStart(3, '0')
       const project: Project = {
         id: uid('gf'),
+        system: input.system ?? useSystemStore().mode,
         code: `GF-2026-${serial}`,
         name: input.name,
         subtitle: input.subtitle || '新建项目 · 待下载地形',

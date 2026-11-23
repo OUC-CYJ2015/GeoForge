@@ -1,5 +1,7 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useProjectsStore } from '@/stores/projects'
+import { MODE_HOME_ROUTE, MODE_PROJECT_ROUTES, useSystemStore } from '@/stores/system'
 import LoginView from '@/views/LoginView.vue'
 import DashboardHome from '@/views/DashboardHome.vue'
 import ProjectShell from '@/components/ProjectShell.vue'
@@ -8,6 +10,7 @@ import DrawingsView from '@/views/DrawingsView.vue'
 import ModelsView from '@/views/ModelsView.vue'
 import SimulationView from '@/views/SimulationView.vue'
 import SafetyView from '@/views/SafetyView.vue'
+import NewEnergyView from '@/views/NewEnergyView.vue'
 import SystemAdminView from '@/views/SystemAdminView.vue'
 import AdminProjects from '@/views/AdminProjects.vue'
 import AdminRoles from '@/views/AdminRoles.vue'
@@ -36,13 +39,14 @@ const router = createRouter({
     {
       path: '/projects/:id',
       component: ProjectShell,
-      redirect: (to) => ({ name: 'drawings', params: to.params }),
+      redirect: (to) => ({ name: MODE_HOME_ROUTE[useSystemStore().mode], params: to.params }),
       children: [
         { path: 'drawings', name: 'drawings', component: DrawingsView },
         { path: 'models', name: 'models', component: ModelsView },
         { path: 'scene', name: 'scene', component: SceneView },
         { path: 'simulation', name: 'simulation', component: SimulationView },
         { path: 'safety', name: 'safety', component: SafetyView },
+        { path: 'newenergy', name: 'newenergy', component: NewEnergyView },
       ],
     },
 
@@ -69,6 +73,8 @@ const router = createRouter({
 router.beforeEach((to) => {
   // Pinia 在路由加载时已经初始化
   const auth = useAuthStore()
+  const system = useSystemStore()
+  system.init()
 
   // 公开页 → 已登录则重定向回首页
   if (PUBLIC.includes(String(to.name))) {
@@ -84,6 +90,20 @@ router.beforeEach((to) => {
   // 系统运维页 → 仅平台运维角色可访问
   if (ADMIN_ROUTES.includes(String(to.name)) && !auth.isPlatformAdmin) {
     return { name: 'library' }
+  }
+
+  // 产品线隔离：项目与项目内模块必须属于当前系统
+  const projectId = typeof to.params.id === 'string' ? to.params.id : ''
+  if (projectId) {
+    const projects = useProjectsStore()
+    projects.init()
+    const project = projects.byId(projectId)
+    if (project && project.system !== system.mode) {
+      return { name: 'library' }
+    }
+    if (!MODE_PROJECT_ROUTES[system.mode].includes(String(to.name))) {
+      return { name: MODE_HOME_ROUTE[system.mode], params: { id: projectId } }
+    }
   }
 
   return true

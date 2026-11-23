@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
 import { useAuthStore } from '@/stores/auth'
+import { MODE_HOME_ROUTE, useSystemStore } from '@/stores/system'
 import type { Project, ProjectStatus } from '@/types'
 import { fmtArea, fmtRelative } from '@/lib/geo'
 import { crsById } from '@/lib/crs'
@@ -11,7 +12,9 @@ import { toast } from '@/lib/toast'
 const router = useRouter()
 const store = useProjectsStore()
 const auth = useAuthStore()
+const system = useSystemStore()
 store.init()
+system.init()
 
 const query = ref('')
 const statusFilter = ref<ProjectStatus | 'all'>('all')
@@ -52,7 +55,7 @@ const stats = computed(() => {
 })
 
 function openProject(id: string) {
-  router.push({ name: 'scene', params: { id } })
+  router.push({ name: MODE_HOME_ROUTE[system.mode], params: { id } })
 }
 
 function removeProject(p: Project) {

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
 import { useAuthStore, ROLE_META } from '@/stores/auth'
+import { useSystemStore } from '@/stores/system'
 import { APP_CONFIG } from '@/config/app'
 import type { DomainKey } from '@/types'
 
@@ -10,7 +11,9 @@ const route = useRoute()
 const router = useRouter()
 const store = useProjectsStore()
 const auth = useAuthStore()
+const system = useSystemStore()
 store.init()
+system.init()
 
 const id = computed(() => String(route.params.id))
 const project = computed(() => store.byId(id.value))
@@ -38,18 +41,25 @@ onMounted(() => document.addEventListener('click', onDocClick))
 onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
 
 // —— 工程师业务域开关（仅 engineer 角色时显示）——
-const domains: DomainKey[] = ['drawings', 'models', 'simulation', 'safety']
+// 业务域跟随当前产品线，新能源与公路两个系统互不可见
+const domains = computed<DomainKey[]>(() =>
+  system.mode === 'newenergy'
+    ? ['newenergy']
+    : ['drawings', 'models', 'simulation', 'safety'],
+)
 const domainLabels: Record<DomainKey, string> = {
   drawings: '图纸管理',
   models: '三维模型',
   simulation: '驾驶仿真',
   safety: '安全评价',
+  newenergy: '新能源总图',
 }
 const domainIconPaths: Record<DomainKey, string[]> = {
   drawings: ['M3.5 3h10l5 5v13h-15z', 'M13.5 3v5h5', 'M7.5 13h9M7.5 17h9'],
   models: ['M12 2 20 7v10l-8 5-8-5V7z', 'M20 7l-8 5-8-5', 'M12 12v10'],
   simulation: ['M5 16h14l-1.5-5h-11z', 'M7.5 11h9l1.5 5h-12z', 'M7 18a1.5 1.5 0 1 0 0 .01', 'M17 18a1.5 1.5 0 1 0 0 .01'],
   safety: ['M12 2 4 5v7c0 5 3.5 8 8 10 4.5-2 8-5 8-10V5z', 'M9.5 12l2 2 3.5-4'],
+  newenergy: ['M12 3v3M12 18v3M4.2 7.5l2.6 1.5M17.2 15l2.6 1.5M4.2 16.5l2.6-1.5M17.2 9l2.6-1.5', 'M7 17V8l5-3 5 3v9z', 'M10 17v-4h4v4'],
 }
 
 const isEngineer = computed(() => auth.roleOf(id.value).role === 'engineer')
@@ -61,7 +71,7 @@ function flipDomain(d: DomainKey, on: boolean) {
 // —— 当前角色元信息 ——
 const roleMeta = computed(() => auth.roleLabel(id.value))
 
-const tabs: Array<{
+const ALL_TABS: Array<{
   name: string
   label: string
   perm?: string
@@ -103,12 +113,31 @@ const tabs: Array<{
       'M9.5 12l2 2 3.5-4',
     ],
   },
+  {
+    name: 'newenergy',
+    label: '新能源总图',
+    perm: 'newenergy.view',
+    iconPaths: [
+      'M12 3v3M12 18v3M4.2 7.5l2.6 1.5M17.2 15l2.6 1.5M4.2 16.5l2.6-1.5M17.2 9l2.6-1.5',
+      'M7 17V8l5-3 5 3v9z',
+      'M10 17v-4h4v4',
+    ],
+  },
 ]
+
+/** 当前产品线可见的项目内 Tab */
+const tabs = computed(() =>
+  ALL_TABS.filter((t) =>
+    system.mode === 'newenergy'
+      ? t.name === 'newenergy' || t.name === 'drawings'
+      : t.name !== 'newenergy',
+  ),
+)
 
 const activeName = computed(() => String(route.name ?? ''))
 
 function canView(name: string): boolean {
-  const t = tabs.find((x) => x.name === name)
+  const t = tabs.value.find((x) => x.name === name)
   if (!t?.perm) return true
   return auth.hasPermission(id.value, t.perm as never)
 }
@@ -220,7 +249,7 @@ function canView(name: string): boolean {
           <div class="dropdown__section dropdown__section--meta">
             <span class="mono" style="font-size: 10px; color: var(--muted-2)">
               当前项目 {{ project.name }} · 角色 {{ roleMeta.label }} ·
-              {{ isEngineer ? `业务域 ${domains.filter((d) => currentDomains?.[d]).length}/4` : '—' }}
+              {{ isEngineer ? `业务域 ${domains.filter((d) => currentDomains?.[d]).length}/${domains.length}` : '—' }}
             </span>
           </div>
 
