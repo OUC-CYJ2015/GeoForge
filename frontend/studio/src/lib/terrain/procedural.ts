@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import type { Extent, TerrainMeshData } from '@/types'
 import { extentWidthKm, extentHeightKm } from '@/lib/geo'
+import type { ProjectGrid } from '@/lib/projectGrid'
 
 /**
  * 本地演示高程：确定性程序化地形。
@@ -71,7 +72,7 @@ export interface DemoTerrainOptions {
   grid?: number
 }
 
-export function buildDemoTerrain(options: DemoTerrainOptions): TerrainMeshData {
+export function buildDemoTerrain(options: DemoTerrainOptions, projection: ProjectGrid): TerrainMeshData {
   const { extent, seed, baseElevation, relief } = options
   const grid = Math.max(32, Math.min(512, options.grid ?? 256))
   const widthM = Math.max(200, extentWidthKm(extent) * 1000)
@@ -87,12 +88,11 @@ export function buildDemoTerrain(options: DemoTerrainOptions): TerrainMeshData {
 
   for (let j = 0; j < grid; j++) {
     const tz = j / (grid - 1)
-    const northM = heightM / 2 - tz * heightM
     const lat = extent.north - tz * (extent.north - extent.south)
     for (let i = 0; i < grid; i++) {
       const tx = i / (grid - 1)
-      const x = -widthM / 2 + tx * widthM
       const lon = extent.west + tx * (extent.east - extent.west)
+      const { x, z } = projection.toLocal(lon, lat)
       const idx = j * grid + i
 
       // 大地形：低频起伏 + 山脊
@@ -115,7 +115,7 @@ export function buildDemoTerrain(options: DemoTerrainOptions): TerrainMeshData {
 
       positions[idx * 3] = x
       positions[idx * 3 + 1] = y
-      positions[idx * 3 + 2] = -northM
+      positions[idx * 3 + 2] = z
       uvs[idx * 2] = (lon - extent.west) / (extent.east - extent.west)
       uvs[idx * 2 + 1] = (lat - extent.south) / (extent.north - extent.south)
       elevations[idx] = elev

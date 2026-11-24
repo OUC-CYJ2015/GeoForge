@@ -7,6 +7,7 @@ import { computeTerrainShadow } from '@/lib/terrain/shadows'
 import { createTerrainMaterial } from './terrainMaterial'
 import { WorldSky, type SkyQuality } from '@/lib/sky/WorldSky'
 import { SunClock, makeWorldFrame } from '@/lib/sky/weather'
+import { createProjectGrid, type ProjectGrid } from '@/lib/projectGrid'
 
 export interface SceneStats {
   fps: number
@@ -25,7 +26,9 @@ export interface ScenePick {
 }
 
 export interface SceneCallbacks {
+  onHeading?: (degrees: number) => void
   onStats?: (s: SceneStats) => void
+  onPlanViewport?: (bounds: Extent) => void
   onPick?: (p: ScenePick | null) => void
   onSun?: (info: { day: number; time: number; elevation: number; azimuth: number }) => void
   onSkyReady?: () => void
@@ -67,9 +70,12 @@ export class TerrainScene {
   private readonly mapCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 400000)
   private readonly mapControls: OrbitControls
   private planView = false
+  private panTool = false
+  private suspended = false
   private controlsEnabled = true
   readonly sky: WorldSky
   readonly sunClock: SunClock
+  readonly projectGrid: ProjectGrid
 
   private readonly options: TerrainSceneOptions
   private readonly callbacks: SceneCallbacks
@@ -102,6 +108,8 @@ export class TerrainScene {
   private maxDim = 1000
   private terrainWidth = 1000
   private terrainHeight = 1000
+  private lastHeading = -1
+  private headingTurn: { start: number; delta: number; elapsed: number } | null = null
   private flight: { from: CameraPose; to: CameraPose; elapsed: number; duration: number } | null = null
 
   animateTime = false
@@ -117,6 +125,7 @@ export class TerrainScene {
   constructor(container: HTMLElement, options: TerrainSceneOptions) {
     this.container = container
     this.options = options
+    this.projectGrid = createProjectGrid(options.center)
     this.callbacks = options.callbacks ?? {}
 
     const width = Math.max(1, container.clientWidth)
@@ -153,15 +162,17 @@ export class TerrainScene {
     this.mapControls.touches.ONE = THREE.TOUCH.PAN
     this.mapControls.minZoom = 0.3
     this.mapControls.maxZoom = 150
+    this.mapControls.addEventListener('change', this.reportPlanViewport)
     this.controls.enableDamping = true
     this.controls.dampingFactor = 0.075
-    this.controls.minDistance = 120
+    this.controls.minDistance = 1
     this.controls.maxDistance = 160000
     this.controls.maxPolarAngle = Math.PI * 0.5
     this.controls.autoRotateSpeed = 0.28
     this.controls.autoRotate = true
     this.controls.target.set(0, 0, 0)
     this.controls.addEventListener('start', () => {
+      this.headingTurn = null
       this.flight = null
       this.controls.autoRotate = false
       this.callbacks.onInteract?.()
@@ -244,7 +255,7 @@ export class TerrainScene {
 
   private buildTerrain() {
     const { extent, seed, baseElevation, relief, grid } = this.options
-    const data = buildDemoTerrain({ extent, seed, baseElevation, relief, grid: grid ?? 256 })
+    const data = buildDemoTerrain({ extent, seed, baseElevation, relief, grid: grid ?? 256 }, this.projectGrid)
     this.setTerrain(data, baseElevation)
   }
 
@@ -319,10 +330,9 @@ export class TerrainScene {
       }
     }
 
-    // 场址标记：规则网格取几何中心，服务瓦片取最靠近原点的顶点
+    // 在项目坐标原点放置场址标记。
     if (isDemo) {
-      const centerIdx = Math.floor((grid - 1) / 2) * grid + Math.floor((grid - 1) / 2)
-      this.marker.position.set(0, data.positions[centerIdx * 3 + 1], 0)
+      this.marker.position.set(0, this.sampleGroundHeightLocal(0, 0), 0)
     } else {
       const count = data.positions.length / 3
       let bestY = 0
@@ -445,24 +455,12 @@ export class TerrainScene {
 
   /** 经纬度 → 场景局部米制坐标（X 东 / Z 南） */
   lonLatToLocal(lon: number, lat: number): { x: number; z: number } {
-    const ext = this.options.extent
-    const widthM = Math.max(1, this.terrainWidth)
-    const heightM = Math.max(1, this.terrainHeight)
-    return {
-      x: ((lon - ext.west) / (ext.east - ext.west) - 0.5) * widthM,
-      z: (0.5 - (lat - ext.south) / (ext.north - ext.south)) * heightM,
-    }
+    return this.projectGrid.toLocal(lon, lat)
   }
 
   /** 场景局部米制坐标 → 经纬度 */
   localToLonLat(x: number, z: number): { lon: number; lat: number } {
-    const ext = this.options.extent
-    const widthM = Math.max(1, this.terrainWidth)
-    const heightM = Math.max(1, this.terrainHeight)
-    return {
-      lon: ext.west + (x / widthM + 0.5) * (ext.east - ext.west),
-      lat: ext.north - (z / heightM + 0.5) * (ext.north - ext.south),
-    }
+    return this.projectGrid.toLonLat(x, z)
   }
 
   /** 采样地形表面高程（局部米制坐标，未乘高程夸张） */
@@ -472,8 +470,10 @@ export class TerrainScene {
     if (data.kind === 'demo') {
       const grid = Math.round(Math.sqrt(data.positions.length / 3))
       if (grid < 2) return 0
-      const tx = THREE.MathUtils.clamp((x / data.widthM + 0.5) * (grid - 1), 0, grid - 1)
-      const tz = THREE.MathUtils.clamp((z / data.heightM + 0.5) * (grid - 1), 0, grid - 1)
+      const { lon, lat } = this.localToLonLat(x, z)
+      const { west, south, east, north } = this.options.extent
+      const tx = THREE.MathUtils.clamp((lon - west) / (east - west) * (grid - 1), 0, grid - 1)
+      const tz = THREE.MathUtils.clamp((north - lat) / (north - south) * (grid - 1), 0, grid - 1)
       const i0 = Math.floor(tx)
       const j0 = Math.floor(tz)
       const i1 = Math.min(grid - 1, i0 + 1)
@@ -515,6 +515,11 @@ export class TerrainScene {
     return { x: hit.point.x, z: hit.point.z, lon, lat }
   }
 
+  planPickTolerance(pixels = 10) {
+    return (this.mapCamera.top - this.mapCamera.bottom) / this.mapCamera.zoom *
+      pixels / Math.max(1, this.domElement.getBoundingClientRect().height)
+  }
+
   /** 拖拽实体时临时关闭相机交互 */
   setControlsEnabled(on: boolean) {
     this.controlsEnabled = on
@@ -523,17 +528,102 @@ export class TerrainScene {
     if (!on) this.controls.autoRotate = false
   }
 
+  setPanTool(enabled: boolean) {
+    this.panTool = enabled
+    this.controls.mouseButtons.LEFT = enabled ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE
+    this.controls.touches.ONE = enabled ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE
+  }
+
+  isCameraPanGesture(event: PointerEvent) {
+    return !this.planView && (this.panTool || event.shiftKey || event.ctrlKey || event.metaKey)
+  }
+
+  zoomBy(factor: number) {
+    this.headingTurn = null
+    if (this.planView) {
+      this.mapCamera.zoom = THREE.MathUtils.clamp(
+        this.mapCamera.zoom * factor, this.mapControls.minZoom, this.mapControls.maxZoom,
+      )
+      this.mapCamera.updateProjectionMatrix()
+      this.reportPlanViewport()
+    } else {
+      this.flight = null
+      this.controls.autoRotate = false
+      const target = this.controls.target
+      const distance = THREE.MathUtils.clamp(
+        this.controls.getDistance() / factor, this.controls.minDistance, this.controls.maxDistance,
+      )
+      this.camera.position.sub(target).setLength(distance).add(target)
+      this.controls.update()
+    }
+    this.pointerDirty = true
+  }
+  private get headingDeg() {
+    if (this.planView) return 0
+    const offset = this.camera.position
+    const target = this.controls.target
+    return (THREE.MathUtils.radToDeg(Math.atan2(target.x - offset.x, offset.z - target.z)) + 360) % 360
+  }
+
+  private rotateToHeading(degrees: number) {
+    const target = this.controls.target
+    const dx = this.camera.position.x - target.x
+    const dz = this.camera.position.z - target.z
+    const radius = Math.hypot(dx, dz)
+    const angle = THREE.MathUtils.degToRad(degrees)
+    this.camera.position.x = target.x - Math.sin(angle) * radius
+    this.camera.position.z = target.z + Math.cos(angle) * radius
+    this.pointerDirty = true
+  }
+
+  setHeading(degrees: number, animate: boolean) {
+    if (this.planView || !this.controls.enabled) return
+    this.flight = null
+    this.controls.autoRotate = false
+    this.callbacks.onInteract?.()
+    const start = this.headingDeg
+    const delta = THREE.MathUtils.euclideanModulo(degrees - start + 180, 360) - 180
+    this.headingTurn = animate ? { start, delta, elapsed: 0 } : null
+    if (!animate) this.rotateToHeading(degrees)
+  }
+
   private get activeCamera() {
     return this.planView ? this.mapCamera : this.camera
   }
 
-  setPlanView(on: boolean) {
+  setPlanView(on: boolean, link = true) {
+    if (on === this.planView) return
+    const target = on ? this.controls.target : this.mapControls.target
+    const { lon, lat } = this.localToLonLat(target.x, target.z)
+    const perspectiveFactor = 2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
+    const span = on ? this.camera.position.distanceTo(target) * perspectiveFactor :
+      (this.mapCamera.top - this.mapCamera.bottom) / this.mapCamera.zoom
     this.planView = on
+    this.headingTurn = null
     this.flight = null
     this.controls.autoRotate = false
     this.setControlsEnabled(this.controlsEnabled)
     this.pointerDirty = true
-    if (on) this.fitPlanView()
+    if (link) this.focusLonLat(lon, lat, on ? span : span / perspectiveFactor, false)
+    else if (on) this.fitPlanView()
+  }
+
+  getPlanViewport() {
+    const camera = this.mapCamera
+    const { x, z } = camera.position
+    const corners = [camera.left, camera.right].flatMap(dx => [camera.top, camera.bottom].map(
+      dy => this.localToLonLat(x + dx / camera.zoom, z - dy / camera.zoom),
+    ))
+    return {
+      west: Math.min(...corners.map(point => point.lon)),
+      east: Math.max(...corners.map(point => point.lon)),
+      south: Math.min(...corners.map(point => point.lat)),
+      north: Math.max(...corners.map(point => point.lat)),
+    }
+  }
+
+  private reportPlanViewport = () => {
+    if (this.planView) this.callbacks.onPlanViewport?.(this.getPlanViewport())
   }
 
   fitPlanView() {
@@ -542,6 +632,7 @@ export class TerrainScene {
     this.mapCamera.zoom = 1
     this.resizePlanCamera(this.camera.aspect)
     this.mapControls.update()
+    this.reportPlanViewport()
   }
 
   private resizePlanCamera(aspect: number) {
@@ -753,6 +844,7 @@ export class TerrainScene {
 
   /** 切换预设机位；animate 为 false 时立即跳转（首次进入场景） */
   setCameraPreset(preset: CameraPreset, animate = true, framing = 1) {
+    this.headingTurn = null
     const pose = this.cameraPose(preset)
     pose.position.sub(pose.target).multiplyScalar(framing).add(pose.target)
     if (!animate) {
@@ -769,9 +861,9 @@ export class TerrainScene {
       duration: 1100,
     }
   }
-
   /** 聚焦到指定经纬度（用于候选区域定位） */
-  focusLonLat(lon: number, lat: number, distance = 420, animate = true, fromNorth = false) {
+  focusLonLat(lon: number, lat: number, distance = 420, animate = true, fromNorth = false, elevation?: number) {
+    this.headingTurn = null
     const { x, z } = this.lonLatToLocal(lon, lat)
     if (this.planView) {
       this.mapControls.target.set(x, 0, z)
@@ -779,11 +871,12 @@ export class TerrainScene {
       this.mapCamera.zoom = THREE.MathUtils.clamp((this.mapCamera.top - this.mapCamera.bottom) / distance, 0.3, 150)
       this.mapCamera.updateProjectionMatrix()
       this.mapControls.update()
+      this.reportPlanViewport()
       return
     }
-    const ground = this.sampleGroundHeightLocal(x, z) * this.exaggeration
-    const target = new THREE.Vector3(x, ground, z)
-    const position = new THREE.Vector3(x + distance * 0.42, ground + distance * 0.55, z + distance * (fromNorth ? -0.68 : 0.68))
+    const height = elevation ?? this.sampleGroundHeightLocal(x, z) * this.exaggeration
+    const target = new THREE.Vector3(x, height, z)
+    const position = new THREE.Vector3(x + distance * 0.42, height + distance * 0.55, z + distance * (fromNorth ? -0.68 : 0.68))
     this.controls.autoRotate = false
     if (!animate) {
       this.flight = null
@@ -799,7 +892,6 @@ export class TerrainScene {
       duration: 900,
     }
   }
-
   private cameraPose(preset: CameraPreset): CameraPose {
     const d = this.maxDim
     switch (preset) {
@@ -872,16 +964,13 @@ export class TerrainScene {
       return
     }
     const p = hits[0].point
-    const { extent, baseElevation } = this.options
-    const xNorm = p.x / (this.terrainWidth / 2)
-    const zNorm = p.z / (this.terrainHeight / 2)
-    const lon = extent.west + ((xNorm + 1) / 2) * (extent.east - extent.west)
-    const lat = extent.north - ((zNorm + 1) / 2) * (extent.north - extent.south)
-    const elev = p.y / this.exaggeration + baseElevation
+    const { lon, lat } = this.localToLonLat(p.x, p.z)
+    const elev = p.y / this.exaggeration + this.options.baseElevation
     this.callbacks.onPick?.({ lon, lat, elev })
   }
 
   private setSize() {
+    if (this.suspended) return
     const width = Math.max(1, this.container.clientWidth)
     const height = Math.max(1, this.container.clientHeight)
     this.camera.aspect = width / height
@@ -889,6 +978,18 @@ export class TerrainScene {
     this.resizePlanCamera(this.camera.aspect)
     this.renderer.setSize(width, height, false)
     this.sky.setSize(width, height)
+    this.reportPlanViewport()
+  }
+
+  setSuspended(on: boolean) {
+    if (this.disposed || this.suspended === on) return
+    this.suspended = on
+    this.renderer.setAnimationLoop(on ? null : this.tick)
+    if (on) this.onPointerLeave()
+    else {
+      this.clock.getDelta()
+      this.setSize()
+    }
   }
 
   private tick = () => {
@@ -911,8 +1012,29 @@ export class TerrainScene {
       if (t >= 1) this.flight = null
     }
 
+    const turn = this.headingTurn
+    if (turn) {
+      turn.elapsed += dt
+      const t = Math.min(1, turn.elapsed / 0.45)
+      this.rotateToHeading(turn.start + turn.delta * (t * t * (3 - 2 * t)))
+      if (t === 1) this.headingTurn = null
+    }
+
     if (this.planView) this.mapControls.update()
-    else this.controls.update()
+    else {
+      this.controls.update()
+      // Keep the overview depth precision while allowing meter-scale inspection.
+      const near = THREE.MathUtils.clamp(this.controls.getDistance() * 0.02, 0.05, 5)
+      if (this.camera.near !== near) {
+        this.camera.near = near
+        this.camera.updateProjectionMatrix()
+      }
+    }
+    const headingDeg = this.headingDeg
+    if (headingDeg !== this.lastHeading) {
+      this.lastHeading = headingDeg
+      this.callbacks.onHeading?.(headingDeg)
+    }
     if (this.pointerDirty) {
       this.pointerDirty = false
       this.pick()
@@ -931,15 +1053,12 @@ export class TerrainScene {
         (this.planView ? (this.mapCamera.top - this.mapCamera.bottom) / this.mapCamera.zoom :
           2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * distance) /
         Math.max(1, this.container.clientHeight)
-      const dir = new THREE.Vector3()
-      this.camera.getWorldDirection(dir)
-      const headingDeg = (THREE.MathUtils.radToDeg(Math.atan2(dir.x, -dir.z)) + 360) % 360
       this.callbacks.onStats?.({
         fps,
         triangles: this.renderer.info.render.triangles,
         calls: this.renderer.info.render.calls,
         metersPerPixel,
-        headingDeg: this.planView ? 0 : headingDeg,
+        headingDeg,
       })
       this.frames = 0
       this.lastStatsAt = now

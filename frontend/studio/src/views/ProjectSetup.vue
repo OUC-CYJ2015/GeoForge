@@ -5,6 +5,8 @@ import { useProjectsStore } from '@/stores/projects'
 import { APP_CONFIG } from '@/config/app'
 import type { Extent, TerrainParams } from '@/types'
 import MapCanvas from '@/components/MapCanvas.vue'
+import TerrainDownloadFields from '@/components/TerrainDownloadFields.vue'
+import { MODE_HOME_ROUTE, useSystemStore } from '@/stores/system'
 import { toast } from '@/lib/toast'
 import {
   extentAreaSqKm,
@@ -21,11 +23,11 @@ import { countTiles } from '@/lib/api'
 const route = useRoute()
 const router = useRouter()
 const store = useProjectsStore()
+const system = useSystemStore()
 const mapRef = ref<InstanceType<typeof MapCanvas> | null>(null)
 
 const id = computed(() => String(route.params.id))
 const project = computed(() => store.byId(id.value))
-
 const draft = reactive({
   name: '',
   subtitle: '',
@@ -41,6 +43,12 @@ const draft = reactive({
   } as TerrainParams,
   baseElevation: 1200,
   relief: 520,
+})
+
+const downloadLabel = computed(() => {
+  if (project.value?.status === 'downloading') return '下载中'
+  if (project.value?.status === 'ready') return '重新下载'
+  return draft.params.includeImagery ? '下载地形与影像' : '下载地形'
 })
 
 const advancedOpen = ref(false)
@@ -170,15 +178,15 @@ function save(silent = false) {
 }
 
 async function download() {
-  if (!save(true)) return
+  if (project.value?.status === 'downloading' || !save(true)) return
   await store.startDownload(id.value)
   toast('已提交地形下载任务', 'ok')
-  router.push({ name: 'scene', params: { id: id.value } })
 }
 
 function openScene() {
-  if (dirty.value) save(true)
-  router.push({ name: 'scene', params: { id: id.value } })
+  if (dirty.value && !save(true)) return
+  const name = system.mode === 'highway' ? 'scene' : MODE_HOME_ROUTE[system.mode]
+  router.push({ name, params: { id: id.value } })
 }
 
 const presets = [
@@ -205,15 +213,15 @@ const presets = [
             project.status === 'ready' ? '地形就绪' : project.status === 'downloading' ? `下载中 ${project.progress}%` : '草稿'
           }}
         </span>
-        <div class="top__nav">
+        <div v-if="system.mode === 'highway'" class="top__nav">
           <router-link class="top__nav-link" :to="{ name: 'drawings', params: { id: project.id } }">图纸</router-link>
           <router-link class="top__nav-link" :to="{ name: 'models', params: { id: project.id } }">模型</router-link>
           <router-link class="top__nav-link" :to="{ name: 'simulation', params: { id: project.id } }">仿真</router-link>
           <router-link class="top__nav-link" :to="{ name: 'safety', params: { id: project.id } }">安全</router-link>
         </div>
-        <button class="btn" @click="openScene">三维场景</button>
-        <button class="btn btn--primary" @click="download">
-          {{ project.status === 'ready' ? '重新下载' : '下载地形与影像' }}
+        <button class="btn" @click="openScene">{{ system.mode === 'highway' ? '三维场景' : '进入新能源总图' }}</button>
+        <button class="btn btn--primary" :disabled="project.status === 'downloading'" @click="download">
+          {{ downloadLabel }}
         </button>
       </div>
     </header>
@@ -363,36 +371,13 @@ const presets = [
 
         <section class="side-block">
           <div class="section-title">地形数据</div>
-          <div class="row2">
-            <div class="field">
-              <label class="field__label">高程层级</label>
-              <select v-model.number="draft.params.demLevel" class="input">
-                <option v-for="z in [9, 10, 11, 12, 13, 14, 15]" :key="z" :value="z">Z{{ z }}</option>
-              </select>
-            </div>
-            <div class="field">
-              <label class="field__label">线程</label>
-              <select v-model.number="draft.params.threads" class="input">
-                <option v-for="t in [2, 4, 8, 16]" :key="t" :value="t">{{ t }} 线程</option>
-              </select>
-            </div>
-          </div>
-
-          <label class="toggle-row">
-            <span>下载卫星影像</span>
-            <button
-              class="switch"
-              :class="{ 'is-on': draft.params.includeImagery }"
-              @click.prevent="draft.params.includeImagery = !draft.params.includeImagery"
-            />
-          </label>
-
-          <div v-if="draft.params.includeImagery" class="field">
-            <label class="field__label">影像层级</label>
-            <select v-model.number="draft.params.imageLevel" class="input">
-              <option v-for="z in [13, 14, 15, 16, 17, 18, 19]" :key="z" :value="z">Z{{ z }}</option>
-            </select>
-          </div>
+          <TerrainDownloadFields
+            v-model:dem-level="draft.params.demLevel"
+            v-model:image-level="draft.params.imageLevel"
+            v-model:include-imagery="draft.params.includeImagery"
+            v-model:map-source="draft.params.mapSource"
+            v-model:threads="draft.params.threads"
+          />
 
           <div class="row2">
             <div class="field">
@@ -486,8 +471,8 @@ const presets = [
       </div>
       <div class="setup__foot-right">
         <button class="btn" :disabled="!dirty" @click="save()">保存</button>
-        <button class="btn btn--primary" @click="download">
-          {{ project.status === 'ready' ? '重新下载地形' : '下载地形与影像' }}
+        <button class="btn btn--primary" :disabled="project.status === 'downloading'" @click="download">
+          {{ downloadLabel }}
         </button>
       </div>
     </footer>
@@ -602,8 +587,7 @@ const presets = [
 .side-block > .field + .row2,
 .side-block > .row2 + .field,
 .side-block > .row2 + .row2,
-.side-block > .field + .toggle-row,
-.side-block > .toggle-row + .field,
+.side-block > .download-fields + .row2,
 .side-block > .field + .advanced-toggle {
   margin-top: 12px;
 }
@@ -652,15 +636,6 @@ const presets = [
 .preset:hover {
   color: var(--accent);
   border-color: rgba(242, 163, 60, 0.5);
-}
-.toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--text-dim);
-  cursor: pointer;
-  padding: 4px 0;
 }
 .warn-note {
   font-size: 11px;

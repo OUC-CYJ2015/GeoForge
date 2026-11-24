@@ -17,6 +17,7 @@ import AdminRoles from '@/views/AdminRoles.vue'
 import AdminUsers from '@/views/AdminUsers.vue'
 import AdminOrg from '@/views/AdminOrg.vue'
 import ProfileView from '@/views/ProfileView.vue'
+import ProjectSetup from '@/views/ProjectSetup.vue'
 
 const PUBLIC = ['login']
 
@@ -34,6 +35,9 @@ const router = createRouter({
 
     // —— 个人信息设置（所有已登录用户）——
     { path: '/profile', name: 'profile', component: ProfileView },
+    { path: '/projects/:id/setup', name: 'setup', component: ProjectSetup },
+    { path: '/pv-array', redirect: to => typeof to.query.project === 'string'
+      ? { name: 'newenergy', params: { id: to.query.project } } : { name: 'library' } },
 
     // —— 项目统一外壳（4 业务域 tab + scene 作为 models 的子视图）——
     {

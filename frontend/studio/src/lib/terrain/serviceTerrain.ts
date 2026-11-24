@@ -1,7 +1,8 @@
 import * as THREE from 'three'
 import type { Extent, TerrainMeshData } from '@/types'
 import { decodeQuantizedMesh, tileBounds, type QuantizedMeshTile } from './quantizedMesh'
-import { extentHeightKm, extentWidthKm, lonLatToLocalMeters } from '@/lib/geo'
+import { extentHeightKm, extentWidthKm } from '@/lib/geo'
+import type { ProjectGrid } from '@/lib/projectGrid'
 import { authHeaders } from '@/lib/api'
 
 /**
@@ -11,7 +12,7 @@ import { authHeaders } from '@/lib/api'
  *   1. GET {base}layer.json，读取 available（各层级的瓦片范围，TMS）；
  *   2. 选「瓦片数 ≤ maxTiles」的最深层级（不够则取瓦片最少的一层）；
  *   3. 并发下载并解码瓦片；
- *   4. 顶点经纬度 → 以项目中心为原点的局部 ENU 米制坐标；UV 用整块范围的经纬度归一化；
+ *   4. 顶点经纬度 → 以项目中心为原点的高斯平面坐标；UV 用整块范围的经纬度归一化；
  *   5. 合并为一个网格并由 three 计算法线，返回 extent / 原点高程等元数据。
  *
  * 说明：服务端瓦片可能是任意数量、非规则边界；因此合并后不保证规则 grid，
@@ -34,7 +35,7 @@ interface LayerJson {
 export interface ServiceTerrainOptions {
   /** 瓦片根地址，形如 /api/v1/projects/{id}/tiles/ */
   baseUrl: string
-  center: [number, number]
+  projection: ProjectGrid
   maxTiles?: number
   onProgress?: (loaded: number, total: number) => void
 }
@@ -42,7 +43,7 @@ export interface ServiceTerrainOptions {
 export interface ServiceTerrainResult {
   data: TerrainMeshData
   extent: Extent
-  /** 局部 ENU 原点的海拔（米），用于拾取换算 */
+  /** 局部高程基准（米），用于拾取换算 */
   originElevation: number
   level: number
   tileCount: number
@@ -153,11 +154,11 @@ export async function loadServiceTerrain(options: ServiceTerrainOptions): Promis
       const lon = b.west + (tile.u[i] / 32767) * (b.east - b.west)
       const lat = b.south + (tile.v[i] / 32767) * (b.north - b.south)
       const h = tile.heights[i]
-      const enu = lonLatToLocalMeters(lon, lat, h, options.center[0], options.center[1], originElevation)
+      const { x, z } = options.projection.toLocal(lon, lat)
       const vi = vertexOffset + i
-      positions[vi * 3] = enu.east
-      positions[vi * 3 + 1] = enu.up
-      positions[vi * 3 + 2] = -enu.north
+      positions[vi * 3] = x
+      positions[vi * 3 + 1] = h - originElevation
+      positions[vi * 3 + 2] = z
       uvs[vi * 2] = (lon - west) / Math.max(1e-9, east - west)
       uvs[vi * 2 + 1] = (lat - south) / Math.max(1e-9, north - south)
       elevations[vi] = h

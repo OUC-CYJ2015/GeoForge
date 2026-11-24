@@ -8,15 +8,13 @@ export type EditorSelection =
   | { type: EnergyFacility['kind']; id: string; name: string; lon: number; lat: number; zoneId?: string }
 
 interface EditorCallbacks {
+  onPlanPick?: (event: PointerEvent) => boolean
   onSelect: (selection: EditorSelection | null) => void
-  /** 建筑拖动结束：屋顶建筑回写区域位置，配套建筑回写偏移 */
-  onMoveBuilding: (id: string, dLon: number, dLat: number, zoneId?: string) => void
   /** 光伏组件拖动结束：回写组件经纬度 */
   onMoveFacility: (id: string, lon: number, lat: number) => void
 }
 
 type DragState =
-  | { kind: 'building'; id: string; zoneId?: string; startX: number; startZ: number; dx: number; dz: number }
   | {
       kind: 'pv'
       id: string
@@ -28,7 +26,7 @@ type DragState =
     }
 
 /**
- * 场景实体编辑器：拾取园区建筑和设备，支持拖动建筑与光伏组件。
+ * 场景实体编辑器：拾取园区建筑和设备，支持拖动概念光伏组件。
  *
  * 交互在 pointerdown 捕获阶段拦截，命中实体时暂停 OrbitControls，
  * 拖动过程仅做视觉位移，松开鼠标后再把位移量提交给业务层持久化。
@@ -73,29 +71,27 @@ export class ObjectEditor {
   }
 
   private onPointerDown = (event: PointerEvent) => {
-    if (this.disposed || this.drag || event.button !== 0 || !this.terrain.overlayRoot.visible) return
+    if (this.disposed || this.drag || event.target !== this.canvas || event.button !== 0) return
+    if (this.terrain.isCameraPanGesture(event)) return
+    if (this.callbacks.onPlanPick?.(event)) {
+      event.stopPropagation()
+      event.preventDefault()
+      return
+    }
+    if (!this.terrain.overlayRoot.visible) return
 
     const buildingHit = this.terrain.raycastAt(event.clientX, event.clientY, this.park.pickables)[0]
     const equipmentHit = this.terrain.raycastAt(event.clientX, event.clientY, this.energy.pickables)[0]
     const useBuilding = !!buildingHit && (!equipmentHit || buildingHit.distance <= equipmentHit.distance)
 
     if (useBuilding) {
-      const buildingId = buildingHit.object.userData.buildingId as string | undefined
+      let object: typeof buildingHit.object | null = buildingHit.object
+      while (object && !object.userData.buildingId) object = object.parent
+      const buildingId = object?.userData.buildingId as string | undefined
       const info = buildingId ? this.park.getBuildingInfo(buildingId) : null
-      const ground = info ? this.terrain.pickTerrainPoint(event.clientX, event.clientY) : null
-      if (!info || !ground) return
+      if (!info) return
       event.stopPropagation()
       event.preventDefault()
-      this.beginDrag(event)
-      this.drag = {
-        kind: 'building',
-        id: info.id,
-        zoneId: info.zoneId,
-        startX: ground.x,
-        startZ: ground.z,
-        dx: 0,
-        dz: 0,
-      }
       this.park.selectBuilding(info.id)
       this.energy.selectPv(null)
       this.callbacks.onSelect({
@@ -114,7 +110,7 @@ export class ObjectEditor {
       if (!facility) return
       event.stopPropagation()
       event.preventDefault()
-      const ground = facility.kind === 'pv' ? this.terrain.pickTerrainPoint(event.clientX, event.clientY) : null
+      const ground = facility.kind === 'pv' && !facility.rooftop ? this.terrain.pickTerrainPoint(event.clientX, event.clientY) : null
       if (ground) {
         this.beginDrag(event)
         this.drag = {
@@ -166,12 +162,7 @@ export class ObjectEditor {
     const stepZ = dz - drag.dz
     if (Math.abs(stepX) < 1e-4 && Math.abs(stepZ) < 1e-4) return
 
-    if (drag.kind === 'building') {
-      this.park.nudgeBuilding(drag.id, stepX, stepZ)
-      if (drag.zoneId) this.energy.nudgeZone(drag.zoneId, stepX, stepZ)
-    } else {
-      this.energy.nudgePv(drag.id, stepX, stepZ)
-    }
+    this.energy.nudgePv(drag.id, stepX, stepZ)
     drag.dx = dx
     drag.dz = dz
   }
@@ -189,27 +180,6 @@ export class ObjectEditor {
     }
 
     if (Math.abs(drag.dx) < 0.01 && Math.abs(drag.dz) < 0.01) return
-
-    const origin = this.terrain.localToLonLat(0, 0)
-    const target = this.terrain.localToLonLat(drag.dx, drag.dz)
-    const dLon = target.lon - origin.lon
-    const dLat = target.lat - origin.lat
-
-    if (drag.kind === 'building') {
-      this.callbacks.onMoveBuilding(drag.id, dLon, dLat, drag.zoneId)
-      const info = this.park.getBuildingInfo(drag.id)
-      if (info) {
-        this.callbacks.onSelect({
-          type: 'building',
-          id: info.id,
-          name: info.name,
-          lon: info.lon,
-          lat: info.lat,
-          zoneId: info.zoneId,
-        })
-      }
-      return
-    }
 
     const start = this.terrain.lonLatToLocal(drag.facility.lon, drag.facility.lat)
     const { lon, lat } = this.terrain.localToLonLat(start.x + drag.dx, start.z + drag.dz)

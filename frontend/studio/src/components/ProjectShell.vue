@@ -6,6 +6,7 @@ import { useAuthStore, ROLE_META } from '@/stores/auth'
 import { useSystemStore } from '@/stores/system'
 import { APP_CONFIG } from '@/config/app'
 import type { DomainKey } from '@/types'
+import { createProjectGrid } from '@/lib/projectGrid'
 
 const route = useRoute()
 const router = useRouter()
@@ -17,6 +18,8 @@ system.init()
 
 const id = computed(() => String(route.params.id))
 const project = computed(() => store.byId(id.value))
+const projectGrid = computed(() => project.value ? createProjectGrid(project.value.center) : null)
+const projectInfo = ref<HTMLDialogElement | null>(null)
 
 // —— 用户徽章下拉 ——
 const dropdownOpen = ref(false)
@@ -178,7 +181,7 @@ function canView(name: string): boolean {
                   : '草稿'
           }}
         </span>
-        <span class="chip mono">{{ project.crs.toUpperCase() }}</span>
+        <button class="btn btn--sm btn--ghost" type="button" @click="projectInfo?.showModal()">项目信息</button>
       </div>
 
       <!-- 用户徽章 + 角色切换 -->
@@ -281,6 +284,24 @@ function canView(name: string): boolean {
     <div class="shell-body">
       <router-view />
     </div>
+    <dialog v-if="projectGrid" ref="projectInfo" class="project-info" aria-labelledby="project-info-title">
+      <header class="project-info__head">
+        <h2 id="project-info-title">项目信息</h2>
+        <form method="dialog">
+          <button class="btn btn--sm btn--ghost" type="submit">关闭</button>
+        </form>
+      </header>
+      <dl class="project-info__facts">
+        <dt>项目</dt><dd>{{ project.name }} · {{ project.code }}</dd>
+        <dt>场景坐标系</dt><dd>{{ projectGrid.crs.name }}</dd>
+        <dt>分带</dt><dd>第 {{ projectGrid.zone }} 带 · 中央子午线 {{ projectGrid.centralMeridian }}°</dd>
+        <dt>项目中心经纬度</dt><dd>{{ project.center[0].toFixed(7) }}°, {{ project.center[1].toFixed(7) }}°</dd>
+        <dt>场景平面原点</dt><dd>(0, 0) m</dd>
+        <dt>原点东坐标 E</dt><dd>{{ projectGrid.origin.x.toFixed(3) }} m</dd>
+        <dt>原点北坐标 N</dt><dd>{{ projectGrid.origin.y.toFixed(3) }} m</dd>
+      </dl>
+      <p>东坐标含 500,000 m 假东移。场景 X 向东，Z 向南，Y 为高程方向。</p>
+    </dialog>
   </div>
 </template>
 
@@ -328,6 +349,42 @@ function canView(name: string): boolean {
 .shell-bar__chips {
   display: flex;
   gap: 6px;
+}
+.project-info {
+  width: min(520px, calc(100% - 32px));
+  padding: 20px 24px;
+  margin: auto;
+  border: 1px solid var(--line);
+  color: var(--text);
+  background: #0c1116;
+}
+.project-info::backdrop {
+  background: rgb(4 8 12 / 75%);
+}
+.project-info__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.project-info__head h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.project-info__facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px 18px;
+  padding-block: 14px;
+  border-block: 1px solid var(--line);
+}
+.project-info__facts dt,
+.project-info p {
+  color: var(--text-dim);
+}
+.project-info__facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ===== 用户徽章 ===== */

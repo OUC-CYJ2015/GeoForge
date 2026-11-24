@@ -1,3 +1,4 @@
+import type { DetailedBuilding } from './buildingDetail'
 import { SERVICE_AREA_ID, SERVICE_AREA_LAYOUT } from './serviceArea'
 import { clamp, extentHeightKm, extentWidthKm } from '@/lib/geo'
 import { localToLonLat, lonLatToLocal, mulberry32 } from './engine'
@@ -21,6 +22,7 @@ export interface ParkBuilding {
   floors: number
   /** 关联屋顶候选区域（仅屋顶建筑） */
   zoneId?: string
+  detail?: DetailedBuilding
 }
 
 interface LocalFootprint {

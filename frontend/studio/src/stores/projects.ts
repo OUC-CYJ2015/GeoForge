@@ -439,6 +439,7 @@ export const useProjectsStore = defineStore('projects', {
       center: [number, number]
       widthKm: number
       heightKm: number
+      extent?: Extent
       crs: string
       zone: number | null
       params?: Partial<TerrainParams>
@@ -446,7 +447,7 @@ export const useProjectsStore = defineStore('projects', {
       relief?: number
       tags?: string[]
     }): Project {
-      const extent = extentFromCenterSize(input.center, input.widthKm, input.heightKm)
+      const extent = input.extent ? { ...input.extent } : extentFromCenterSize(input.center, input.widthKm, input.heightKm)
       const params: TerrainParams = { ...DEFAULT_PARAMS, ...input.params }
       const rng = mulberry32(Date.now() % 100000)
       const serial = String(62 + this.projects.length).padStart(3, '0')

@@ -218,13 +218,12 @@ export function unprojectFromMeters(x: number, y: number, crs: CrsOption, zone: 
       (D ** 2 / 2 -
         ((5 + 3 * T1 + 10 * C1 - 4 * C1 * C1 - 9 * ep2) * D ** 4) / 24 +
         ((61 + 90 * T1 + 298 * C1 + 45 * T1 * T1 - 252 * ep2 - 3 * C1 * C1) * D ** 6) / 720)
-  const lon =
-    lon0 +
+  const deltaLon =
     (D -
       ((1 + 2 * T1 + C1) * D ** 3) / 6 +
       ((5 - 2 * C1 + 28 * T1 - 3 * C1 * C1 + 8 * ep2 + 24 * T1 * T1) * D ** 5) / 120) /
       cosPhi1
-  return { lon, lat: lat / DEG }
+  return { lon: lon0 + deltaLon / DEG, lat: lat / DEG }
 }
 
 export function formatProjected(

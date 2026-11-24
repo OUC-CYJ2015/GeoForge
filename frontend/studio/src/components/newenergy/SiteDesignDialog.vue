@@ -1,34 +1,40 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import * as THREE from 'three'
-import type { EnergyFacility, EnergyZone, Project } from '@/types'
+import type { TerrainScene } from '@/scene/TerrainScene'
+import { SiteDesignLayer } from '@/scene/SiteDesignLayer'
+import type { EnergyZone, Extent, Project } from '@/types'
 import { authHeaders } from '@/lib/api'
-import { buildImageryMosaic } from '@/lib/terrain/imageryMosaic'
 import { yangchenghuRoofCandidates } from '@/lib/newenergy/yangchenghuRoofs'
-import { SERVICE_AREA_CENTER, SERVICE_AREA_EXTENT, SERVICE_AREA_ID, SERVICE_AREA_IMAGERY, SERVICE_AREA_SIZE_KM } from '@/lib/newenergy/serviceArea'
-import { area, assignCircuits, defaultInverter, defaultModule, discontinuousRoofs, electricalLimits, fits, heightAt, layoutRoof,
+import { SERVICE_AREA_CENTER, SERVICE_AREA_ID, SERVICE_AREA_SIZE_KM } from '@/lib/newenergy/serviceArea'
+import { area, assignCircuits, defaultInverter, defaultModule, discontinuousRoofs, electricalLimits, fits, layoutRoof,
   planeFromPoints, splitRoof, validRing, type Circuit, type Panel, type Point, type Point3, type RoofFace } from '@/lib/newenergy/siteDesign'
 import { affine, cadRings, perspective, registerControls, similarity, type CadEntity, type Control } from '@/lib/newenergy/siteRegistration'
 import { categories, featureCollection, importSurvey, mapGeometry, type Category, type Geometry, type SiteFeature, type SiteSource } from '@/lib/newenergy/siteFeatures'
 
-const props = defineProps<{ project: Project; legacyZones: EnergyZone[]; showSources?: boolean }>()
-const emit = defineEmits<{ close: []; feasibility: [Project, EnergyFacility[]] }>()
+const props = defineProps<{ project: Project; legacyZones: EnergyZone[]; workspace: 'survey' | 'design'; workspaceRequest: number; editing: boolean; panTool?: boolean; plan: boolean; imageryOn: boolean; scene: TerrainScene | null; bounds?: Extent; planShapes?: { id: string; name: string; kind: string; ring: Point[] }[] }>()
+const emit = defineEmits<{ published: [Design['publishedFeatures']]; openMicrogrid: [] }>()
 type Source = { name: string; data: string; controls: Control[]; kind: 'dxf' | 'photo'; scale?: number; epsg?: number; affine?: boolean }
+const roofObjects = computed(() => props.planShapes?.filter(shape => shape.kind.startsWith('roof-')))
+const baseShapes = computed(() => props.planShapes?.filter(shape => !shape.kind.startsWith('roof-')))
+
 const projectKey = props.project.serviceProjectId || props.project.id
 const isServiceArea = props.project.id === SERVICE_AREA_ID
 const initialSpan = isServiceArea ? SERVICE_AREA_SIZE_KM * 1000 : 300
 const maxSpan = isServiceArea ? initialSpan : 3000
+type ChargingKind = 'pile' | 'stack'
+type Carport = {
+  id: string; ring: Point[]; bays: Point[][]; chargers: { point: Point; kind: ChargingKind }[];
+  canopy: Point[]; panels: Panel[]; azimuth: number
+}
 const initial = () => ({ center: [...props.project.center] as Point, span: initialSpan, projectId: projectKey, name: '默认方案', roofs: [] as RoofFace[],
   panels: [] as Panel[], circuits: [] as Circuit[], sources: [] as Source[], module: { ...defaultModule },
   inverter: { ...defaultInverter }, low: -15, high: 70, inverterCount: 1, ratioMin: 0.8, ratioMax: 1.4,
-  siteSources: [] as SiteSource[], features: [] as SiteFeature[],
+  carports: [] as Carport[], siteSources: [] as SiteSource[], features: [] as SiteFeature[],
   publishedFeatures: null as ReturnType<typeof featureCollection> | null,
   layout: { azimuth: 180, tilt: 0, gap: 0.04, rowGap: 0.2, setback: 0.4, landscape: false } })
 type Design = ReturnType<typeof initial>
 const design = ref(initial())
-const dialog = ref<HTMLDialogElement>()
 const sheet = ref<SVGSVGElement>()
-const preview = ref<HTMLCanvasElement>()
 const selected = ref('')
 const selectedCircuit = ref('')
 const movingPanel = ref('')
@@ -40,7 +46,7 @@ const highlight = computed(() => {
   return new Set(design.value.panels.filter(({ id }) => !assigned.has(id)).map(({ id }) => id))
 })
 const draft = ref<Point[]>([])
-const mode = ref<'roof' | 'hole' | 'measure' | 'select' | 'locate' | 'bounds' | 'feature'>('roof')
+const mode = ref<'roof' | 'hole' | 'measure' | 'select' | 'locate' | 'bounds' | 'feature' | 'carport' | 'charger'>('roof')
 const featureCategory = ref<Category>('building')
 const selectedFeature = ref('')
 const feature = computed(() => design.value.features.find(({ id }) => id === selectedFeature.value))
@@ -50,7 +56,13 @@ const featureSource = ref('')
 const imageKind = ref<'satellite' | 'aerial'>('aerial')
 const tolerance = ref(1)
 const quality = ref<number[]>([])
-const sourcePanel = ref(props.showSources ?? false)
+const sourcePanel = ref(false)
+const settingsOpen = ref(false)
+const settingsToggle = ref<HTMLButtonElement>()
+function closeSettings() {
+  settingsOpen.value = false
+  settingsToggle.value?.focus()
+}
 const cadMapping = ref<Record<string, Category | 'ignore' | ''>>({})
 const surveyFile = ref<{ name: string; text: string }>()
 const surveyEpsg = ref<number | ''>('')
@@ -67,17 +79,8 @@ const rasterRect = computed(() => {
   const [right, bottom] = fromLonLat([east, south])
   return { x, y: -y, width: right - x, height: y - bottom }
 })
-const basemap = ref('')
-const localBasemap = ref(false)
-const basemapRect = computed(() => {
-  if (!localBasemap.value) return { x: -sheetSize.value / 2, y: -sheetSize.value / 2, width: sheetSize.value, height: sheetSize.value }
-  const { west, east, south, north } = SERVICE_AREA_EXTENT
-  const [x, y] = fromLonLat([west, north])
-  const [right, bottom] = fromLonLat([east, south])
-  return { x, y: -y, width: right - x, height: y - bottom }
-})
 const photoOverlay = ref('')
-const imageryStatus = ref('')
+const imageryStatus = '项目场景底图'
 const status = ref('')
 const error = ref('')
 const revision = ref(0)
@@ -85,7 +88,27 @@ const busy = ref(false)
 const loaded = ref(false)
 const site = ref({ center: [...props.project.center] as Point, span: initialSpan })
 const detailView = ref<{ center: Point; span: number }>()
-const tab = ref<'site' | 'layout' | 'electrical'>('site')
+const tab = ref<'site' | 'layout' | 'electrical' | 'carport'>('site')
+watch(() => props.editing, editing => {
+  if (!editing) settingsOpen.value = false
+})
+watch(() => props.workspaceRequest, () => {
+  selectTab(props.workspace === 'survey' ? 'site' : 'layout')
+  sourcePanel.value = props.workspace === 'survey'
+  settingsOpen.value = true
+})
+
+function selectTab(next: typeof tab.value) {
+  tab.value = next
+  mode.value = 'select'
+  draft.value = []
+  movingPanel.value = ''
+  photoControl.value = undefined
+  splitting.value = false
+  splitVertex.value = undefined
+}
+
+
 const cad = ref<CadEntity[]>([])
 const cadEpsg = ref<number | ''>('')
 const appliedEpsg = ref<number>()
@@ -100,21 +123,52 @@ const controlText = ref('')
 const photoControl = ref<Point>()
 const active = computed(() => design.value.roofs.find((roof) => roof.id === selected.value))
 const layers = computed(() => [...new Set(cad.value.map(({ layer }) => layer))].sort())
-const measure = computed(() => draft.value.slice(1).reduce((sum, p, i) => sum + Math.hypot(p[0] - draft.value[i][0], p[1] - draft.value[i][1]), 0))
+const measurementLabels = computed(() => {
+  if (mode.value !== 'measure') return []
+  return draft.value.slice(1).map(([x, y], index) => {
+    const [startX, startY] = draft.value[index]
+    return {
+      x: (startX + x) / 2,
+      y: -(startY + y) / 2,
+      distance: Math.hypot(x - startX, y - startY),
+    }
+  })
+})
 const capacity = computed(() => design.value.panels.length * design.value.module.watts / 1000)
 const sheetSize = computed(() => Math.max(20, Math.min(maxSpan, Number(design.value.span) || 300)))
-const viewport = computed(() => {
-  const { center: [x, y], span } = detailView.value ?? { center: [0, 0], span: sheetSize.value }
-  return [x - span / 2, -y - span / 2, span, span].join(' ')
+const view = computed(() => {
+  const bounds = props.bounds
+  if (!bounds) return { x: -sheetSize.value / 2, y: -sheetSize.value / 2, width: sheetSize.value, height: sheetSize.value }
+  const [west, north] = fromLonLat([bounds.west, bounds.north])
+  const [east, south] = fromLonLat([bounds.east, bounds.south])
+  return { x: west, y: -north, width: east - west, height: north - south }
 })
-const markerSize = computed(() => (detailView.value?.span ?? sheetSize.value) / 225)
+const viewport = computed(() => [view.value.x, view.value.y, view.value.width, view.value.height].join(' '))
+const markerSize = computed(() => view.value.height / 225)
+const currentView = () => {
+  const { x, y, width, height } = view.value
+  return { center: [x + width / 2, -y - height / 2] as Point, span: height }
+}
+function focusView({ center, span }: { center: Point; span: number }) {
+  const scene = props.scene
+  if (!scene) return
+  const [lon, lat] = toLonLat(center)
+  const top = toLonLat([center[0], center[1] + span / 2])
+  const bottom = toLonLat([center[0], center[1] - span / 2])
+  const distance = Math.abs(scene.lonLatToLocal(...top).z - scene.lonLatToLocal(...bottom).z)
+  scene.focusLonLat(lon, lat, distance, false)
+}
+function resetView() {
+  detailView.value = undefined
+  props.scene?.fitPlanView()
+}
+watch(detailView, value => { if (value && props.editing) focusView(value) })
 const roofConflicts = computed(() => discontinuousRoofs(design.value.roofs))
 const designId = ref(projectKey)
 const designList = ref<Array<{ id: string; name: string; projectId: string; revision: number }>>([])
 const endpoint = computed(() => `/api/v1/solar-designs/${encodeURIComponent(designId.value)}`)
-let imageryRequest: AbortController | undefined
 let disposed = false
-let renderer: THREE.WebGLRenderer | undefined
+let model: SiteDesignLayer | undefined
 
 const moduleFields = { width: '宽（m）', length: '长（m）', watts: '功率（W）', voc: 'Voc（V）', vmp: 'Vmp（V）',
   isc: 'Isc（A）', imp: 'Imp（A）', vocCoeff: 'Voc 温度系数（%/°C）', vmpCoeff: 'Vmp 温度系数（%/°C）' } as const
@@ -128,29 +182,30 @@ async function api(path: string, init: RequestInit = {}) {
   return data
 }
 
-async function load() {
+async function load(missingIsDraft = true) {
   busy.value = true
   error.value = ''
   try {
     const response = await api(endpoint.value)
     if (!response?.design || !Array.isArray(response.design.roofs) || !Number.isInteger(response.revision)) throw new Error('设计数据格式无效')
     design.value = { ...initial(), ...response.design }
+    parking.value.edge = 0
+    emit('published', design.value.publishedFeatures)
     if (isServiceArea && design.value.span === 2100 && design.value.center.every((value, i) => value === SERVICE_AREA_CENTER[i])) {
       design.value.span = initialSpan
     }
     featureSource.value = design.value.siteSources.at(-1)?.id ?? ''
+    selectedCarport.value = design.value.carports[0]?.id ?? ''
     selectedFeature.value = ''
     detailView.value = undefined
     site.value = { center: [...design.value.center], span: design.value.span }
-    origin = undefined
     revision.value = response.revision
     selected.value = design.value.roofs[0]?.id ?? ''
     loaded.value = true
     status.value = `已载入版本 ${revision.value}`
     await showSavedPhoto()
-    if (origin === undefined && basemap.value) void map()
   } catch (cause) {
-    if ((cause as { status?: number }).status === 404) loaded.value = true
+    if (missingIsDraft && (cause as { status?: number }).status === 404) { loaded.value = true; emit('published', null) }
     else error.value = String(cause)
   } finally { busy.value = false }
 }
@@ -182,16 +237,26 @@ function newCopy() {
   revision.value = 0
   design.value.projectId = projectKey
   design.value.name = `${design.value.name} 副本`
+  design.value.publishedFeatures = null
+  emit('published', null)
   status.value = '正在编辑新副本，保存后可跨设备打开'
 }
 
 async function openDesign(event: Event) {
   const input = event.target as HTMLSelectElement
   if (!input.value) return
+  const previous = { id: designId.value, revision: revision.value, loaded: loaded.value }
   designId.value = input.value
   revision.value = 0
   loaded.value = false
-  await load()
+  await load(false)
+  if (!loaded.value) {
+    designId.value = previous.id
+    revision.value = previous.revision
+    loaded.value = previous.loaded
+    input.value = previous.id
+    return
+  }
   if (!disposed && loaded.value) void map()
 }
 
@@ -220,44 +285,14 @@ async function map() {
   if (hasSpatialData() && (lon !== design.value.center[0] || lat !== design.value.center[1])) {
     error.value = '已有屋面或配准底图；保留当前原点'; return
   }
-  if (lon !== design.value.center[0] || lat !== design.value.center[1] || site.value.span !== design.value.span) basemap.value = ''
   design.value.center = [lon, lat]
   design.value.span = site.value.span
-  origin = [lon, lat]
-  imageryRequest?.abort()
-  const request = imageryRequest = new AbortController()
-  imageryStatus.value = '正在加载卫星底图'
-  const half = sheetSize.value / 2
-  const dx = half / (111319.49 * Math.cos(lat * Math.PI / 180)), dy = half / 111319.49
-  try {
-    const { west, south, east, north } = SERVICE_AREA_EXTENT
-    if (props.project.id === SERVICE_AREA_ID && lon >= west && lon <= east && lat >= south && lat <= north) {
-      const url = `${SERVICE_AREA_IMAGERY}?v=1`
-      const image = await loadImage(url).catch(() => null)
-      if (request.signal.aborted) return
-      if (image) {
-        basemap.value = url
-        localBasemap.value = true
-        imageryStatus.value = '阳澄湖服务区 · 本地高清影像'
-        await showSavedPhoto()
-        return
-      }
-    }
-    const texture = await buildImageryMosaic({ extent: { west: lon - dx, east: lon + dx, south: lat - dy, north: lat + dy },
-      maxZoom: 19, size: 2048, satelliteOnly: true, signal: request.signal })
-    if (!request.signal.aborted) {
-      localBasemap.value = false
-      basemap.value = texture ? (texture.image as HTMLCanvasElement).toDataURL('image/jpeg', 0.85) : ''
-      imageryStatus.value = texture ? `卫星影像 Z${texture.userData.zoom}` : '卫星影像不可用，可继续使用绘图网格'
-      await showSavedPhoto()
-    }
-    texture?.dispose()
-  } catch (cause) { if (!request.signal.aborted) imageryStatus.value = String(cause) }
+  if (props.editing) focusView({ center: [0, 0], span: sheetSize.value })
+  await showSavedPhoto()
 }
-let origin: Point | undefined
-const hasSpatialData = () => design.value.roofs.length || design.value.sources.length || design.value.siteSources.length || design.value.features.length
+const hasSpatialData = () => design.value.carports.length || design.value.roofs.length || design.value.sources.length || design.value.siteSources.length || design.value.features.length
 
-function svgPoint(event: PointerEvent): Point | null {
+function svgPoint(event: MouseEvent): Point | null {
   const matrix = sheet.value?.getScreenCTM()?.inverse()
   if (!matrix) return null
   const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix)
@@ -265,13 +300,83 @@ function svgPoint(event: PointerEvent): Point | null {
   return [snap(point.x), snap(-point.y)]
 }
 
+const drawingTools = [
+  ['roof', '标定可装屋面', 'M3 11 12 4l9 7v9H3z'],
+  ['hole', '标定障碍物／遮挡区', 'M4 4h16v16H4z M5 19 19 5'],
+  ['measure', '测距', 'm3 15 12-12 6 6L9 21z M9 9l2 2m1-5 2 2m-8 4 2 2'],
+  ['select', '选择 / 编辑', 'm5 3 14 9-7 1-3 7z'],
+  ['locate', '图上定位', 'M12 21S6 15 6 10a6 6 0 1 1 12 0c0 5-6 11-6 11z M12 10h.01'],
+  ['bounds', '框选范围', 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5'],
+] as const
+const workspaceDrawingTools = computed(() => tab.value === 'site' ? drawingTools
+  : drawingTools.filter(([key]) => key === 'measure' || key === 'select'))
+const toolIcons = {
+  carport: 'M4 4h16v16H4z M8 16V8h4a2 2 0 0 1 0 4H8',
+  charger: 'm13 2-8 12h6l-1 8 9-12h-6z',
+  select: drawingTools[3][2],
+  done: 'm4 12 5 5L20 6',
+  undo: 'm9 5-5 5 5 5 M4 10h10a5 5 0 0 1 0 10',
+  reset: drawingTools[5][2],
+  feature: 'M4 5h6l10 7-5 7H4z',
+  satellite: 'M4 16 16 4l4 4L8 20z M3 4l5 5m7 7 5 5 M17 5l2-2',
+  replace: 'M4 8h16m-4-4 4 4-4 4 M20 16H4m4-4-4 4 4 4',
+  fit: 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5 M9 9h6v6H9z',
+}
+const isPanGesture = (event: PointerEvent) => event.button === 1 || (event.button === 2 && props.panTool) ||
+  (event.button === 0 && (props.panTool || event.shiftKey))
+
+function capturePan(event: PointerEvent) {
+  if (!isPanGesture(event)) return
+  event.stopPropagation()
+  startDrawing(event)
+}
+
+let panStart: { client: Point; center: Point; span: number; scale: Point } | undefined
+function startDrawing(event: PointerEvent) {
+  if (isPanGesture(event)) {
+    const matrix = sheet.value?.getScreenCTM()
+    if (!matrix) return
+    event.preventDefault()
+    panStart = { client: [event.clientX, event.clientY], ...currentView(), scale: [matrix.a, matrix.d] }
+    sheet.value?.setPointerCapture(event.pointerId)
+    return
+  }
+  pick(event)
+}
+
+function moveDrawing(event: PointerEvent) {
+  if (!panStart) { moveVertex(event); return }
+  const { client, center, span, scale } = panStart
+  focusView({ center: [center[0] - (event.clientX - client[0]) / scale[0],
+    center[1] + (event.clientY - client[1]) / scale[1]], span })
+}
+
+function endDrawing(event: PointerEvent) {
+  if (panStart) panStart = undefined
+  else endVertex(event)
+}
+
+function zoomDrawing(event: WheelEvent) {
+  const { center, span } = currentView()
+  const nextSpan = Math.max(5, Math.min(maxSpan * 2, span * Math.exp(Math.sign(event.deltaY) * 0.18)))
+  const point = svgPoint(event)
+  const ratio = nextSpan / span
+  focusView({ center: point ? [point[0] + (center[0] - point[0]) * ratio,
+    point[1] + (center[1] - point[1]) * ratio] : center, span: nextSpan })
+}
+
 function pick(event: PointerEvent) {
-  if (event.button !== 0) return
+  if (event.button !== 0 || event.shiftKey) return
   if (photoControl.value) {
     const target = svgPoint(event)
     if (!target) return
     controlText.value = [controlText.value.trim(), [...photoControl.value, ...target].join(', ')].filter(Boolean).join('\n')
     photoControl.value = undefined
+    return
+  }
+  if (mode.value === 'charger') {
+    const point = svgPoint(event)
+    if (point) addCharger(point)
     return
   }
   if (mode.value === 'locate') {
@@ -337,24 +442,7 @@ function fitRoof() {
   detailView.value = { center: [(west + east) / 2, (south + north) / 2], span: Math.max(5, (east - west) * 1.22, (north - south) * 1.22) }
 }
 
-function showFeasibility() {
-  const roofs = new Map(design.value.roofs.map((roof) => [roof.id, roof]))
-  const facilities: EnergyFacility[] = design.value.panels.flatMap((panel) => {
-    const roof = roofs.get(panel.roofFaceId)
-    if (!roof?.plane) return []
-    const p: Point = [(panel.corners[0][0] + panel.corners[2][0]) / 2, (panel.corners[0][1] + panel.corners[2][1]) / 2]
-    const [lon, lat] = toLonLat(p)
-    const a = design.value.layout.azimuth * Math.PI / 180
-    const extra = Math.tan(design.value.layout.tilt * Math.PI / 180)
-    const east = roof.plane[1] - Math.sin(a) * extra
-    const north = roof.plane[2] - Math.cos(a) * extra
-    return [{ id: panel.id, name: roof.name, kind: 'pv', zoneId: roof.id, lon, lat,
-      rotationDeg: (Math.atan2(-east, -north) * 180 / Math.PI + 360) % 360,
-      tiltDeg: Math.atan(Math.hypot(east, north)) * 180 / Math.PI, capacityKw: design.value.module.watts / 1000,
-      status: 'planned', costWan: 0 }]
-  })
-  emit('feasibility', { ...props.project, center: design.value.center }, facilities)
-}
+
 
 function pickPanel(event: PointerEvent, id: string) {
   if (event.button !== 0 || mode.value !== 'select' || tab.value !== 'layout' || movingPanel.value) return
@@ -364,6 +452,7 @@ function pickPanel(event: PointerEvent, id: string) {
 
 let vertex: { index: number; roofId: string; original: Point } | undefined
 function startVertex(event: PointerEvent, index: number) {
+  if (event.button !== 0 || event.shiftKey) { startDrawing(event); return }
   if (!active.value) return
   if (splitting.value) {
     if (splitVertex.value === undefined) { splitVertex.value = index; return }
@@ -415,9 +504,115 @@ function endVertex(event: PointerEvent) {
 }
 
 function startFeatureVertex(event: PointerEvent, index: number) {
-  if (event.button !== 0 || event.shiftKey) return
+  if (event.button !== 0 || event.shiftKey) { startDrawing(event); return }
   featureVertex = index
   sheet.value?.setPointerCapture(event.pointerId)
+}
+
+const selectedCarport = ref('')
+const carport = computed(() => design.value.carports.find(({ id }) => id === selectedCarport.value))
+const chargingKind = ref<ChargingKind>('pile')
+const parking = ref({ edge: 0, width: 2.4, depth: 5.3, gap: 0.26, count: 3, covered: true })
+const carportBoundary = (site: Carport, ring = site.ring): RoofFace =>
+  ({ id: site.id, name: '光伏车棚', ring, holes: [], plane: [0, 0, 0], source: 'satellite' })
+
+function carportMode(next: 'carport' | 'charger' | 'select') {
+  tab.value = 'carport'
+  mode.value = next
+  draft.value = []
+  movingPanel.value = ''
+  photoControl.value = undefined
+  error.value = ''
+}
+
+function selectCarport(id: string) {
+  selectedCarport.value = id
+  parking.value.edge = 0
+}
+
+function focusCarport() {
+  const ring = carport.value?.ring
+  if (!ring) return
+  const xs = ring.map(([x]) => x), ys = ring.map(([, y]) => y)
+  const west = Math.min(...xs), east = Math.max(...xs), south = Math.min(...ys), north = Math.max(...ys)
+  detailView.value = { center: [(west + east) / 2, (south + north) / 2], span: Math.max(5, (east - west) * 1.22, (north - south) * 1.22) }
+}
+
+function removeCarport() {
+  if (!carport.value || !window.confirm('删除该场地及其中的车位、充电设备和组件？')) return
+  design.value.carports = design.value.carports.filter(site => site.id !== selectedCarport.value)
+  selectCarport(design.value.carports[0]?.id ?? '')
+  carportMode('select')
+}
+
+function finishCarport() {
+  if (!validRing(draft.value)) { error.value = '请绘制至少三个点且无自交的场地轮廓'; return }
+  const id = `carport-${crypto.randomUUID()}`
+  design.value.carports.push({ id, ring: [...draft.value], bays: [], chargers: [], canopy: [], panels: [], azimuth: 0 })
+  selectCarport(id)
+  carportMode('select')
+  status.value = '场地已添加，请选择基准边并排布车位'
+}
+
+function placeParking() {
+  const site = carport.value
+  if (!site) return
+  const { edge, width, depth, gap, count, covered } = parking.value
+  if (![width, depth].every(n => Number.isFinite(n) && n >= 0.5) || !Number.isFinite(gap) || gap < 0 ||
+      !Number.isInteger(count) || count < 1 || count > 200) {
+    error.value = '请检查车位尺寸、间距和数量（1–200）'
+    return
+  }
+  const a = site.ring[edge], b = site.ring[(edge + 1) % site.ring.length]
+  const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy)
+  const winding = Math.sign(site.ring.reduce((sum, p, i) => {
+    const q = site.ring[(i + 1) % site.ring.length]
+    return sum + p[0] * q[1] - p[1] * q[0]
+  }, 0))
+  const total = count * width + (count - 1) * gap
+  const start = (length - total) / 2
+  const rectangle = (x: number, w: number): Point[] =>
+    ([[x, 0.02], [x + w, 0.02], [x + w, depth + 0.02], [x, depth + 0.02]] as Point[]).map(([u, v]) =>
+      [a[0] + (dx * u - winding * dy * v) / length, a[1] + (dy * u + winding * dx * v) / length])
+  const bays = Array.from({ length: count }, (_, i) => rectangle(start + i * (width + gap), width))
+  const canopy = covered ? rectangle(start, total) : []
+  const boundary = carportBoundary(site)
+  if (start <= 0 || bays.some(ring => !fits(boundary, ring, 0)) || (covered && !fits(boundary, canopy, 0))) {
+    error.value = '车位或车棚超出场地，请调整基准边、尺寸或数量'
+    return
+  }
+  Object.assign(site, { bays, canopy, panels: [], azimuth: -Math.atan2(dy, dx) * 180 / Math.PI })
+  carportMode('select')
+  status.value = `已排布 ${count} 个车位`
+}
+
+function addCharger(point: Point) {
+  const site = carport.value
+  if (!site) return
+  const [x, y] = point
+  const radius = chargingKind.value === 'stack' ? 0.6 : 0.25
+  const footprint: Point[] = [[x-radius, y-radius], [x+radius, y-radius], [x+radius, y+radius], [x-radius, y+radius]]
+  if (!fits(carportBoundary(site), footprint, 0) ||
+      site.chargers.some(device => Math.hypot(device.point[0] - x, device.point[1] - y) < 2 * radius + 0.6)) {
+    error.value = '充电设备超出场地或与已布置设备过近'
+    return
+  }
+  site.chargers.push({ point, kind: chargingKind.value })
+  error.value = ''
+  status.value = `已布置 ${site.chargers.length} 台充电设备`
+}
+
+function layCarportModules() {
+  const site = carport.value
+  if (!site?.canopy.length) return
+  try {
+    const panels = layoutRoof(carportBoundary(site, site.canopy), design.value.module,
+      { ...design.value.layout, azimuth: site.azimuth, tilt: 0 })
+    if (!panels.length) throw new Error('车棚范围不足以铺设当前规格的组件')
+    site.panels = panels
+    carportMode('select')
+    status.value = `已铺设 ${panels.length} 块车棚组件`
+  } catch (cause) { error.value = String(cause) }
 }
 
 function polygon(points: Point[]) { return points.map(([x, y]) => `${x},${-y}`).join(' ') }
@@ -573,8 +768,8 @@ function checkExtent(geometries: Geometry[]) {
 
 function drawFeature() {
   if (!validRing(draft.value)) { error.value = '请绘制有效的闭合轮廓'; return }
-  if (!featureSource.value && !basemap.value) { error.value = '请先加载卫星底图或选择影像来源'; return }
-  if (!featureSource.value) addSource({ name: '项目卫星底图', kind: 'satellite', reference: imageryStatus.value })
+  if (!featureSource.value && !props.imageryOn) { error.value = '请先加载卫星底图或选择影像来源'; return }
+  if (!featureSource.value) addSource({ name: '项目卫星底图', kind: 'satellite', reference: imageryStatus })
   const source = design.value.siteSources.find(({ id }) => id === featureSource.value)
   if (source?.kind !== 'satellite' && source?.kind !== 'aerial') {
     error.value = '请为手绘要素选择影像来源'; return
@@ -613,6 +808,7 @@ async function publishFeatures() {
   const publishedFeatures = featureCollection(draftFeatures, design.value.siteSources, version, toLonLat)
   if (await save({ ...design.value, publishedFeatures })) {
     design.value.publishedFeatures = publishedFeatures
+    emit('published', publishedFeatures)
     status.value = `已发布第 ${version} 版，${publishedFeatures.features.length} 项`
   }
 }
@@ -985,111 +1181,109 @@ function exportCircuits() {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function renderThree() {
-  if (!preview.value || disposed) return
-  const roofs = design.value.roofs.filter(({ plane }) => plane)
-  if (!roofs.length) { renderer?.clear(); return }
-  try { renderer ??= new THREE.WebGLRenderer({ canvas: preview.value, antialias: true, alpha: true }) }
-  catch { return }
-  renderer.setSize(420, 200, false)
-  const scene = new THREE.Scene()
-  const roofMaterial = new THREE.MeshBasicMaterial({ color: 0x81949f, side: THREE.DoubleSide })
-  const panelMaterial = new THREE.MeshBasicMaterial({ color: 0x285c89, side: THREE.DoubleSide })
-  const geometries: THREE.BufferGeometry[] = []
-  function mesh(points: Point[], holes: Point[][], roof: RoofFace, material: THREE.Material, lift: number) {
-    const vector = ([x, y]: Point) => new THREE.Vector2(x, y)
-    const indices = THREE.ShapeUtils.triangulateShape(points.map(vector), holes.map((ring) => ring.map(vector))).flat()
-    const geom = new THREE.BufferGeometry()
-    geom.setAttribute('position', new THREE.Float32BufferAttribute([...points, ...holes.flat()].flatMap((p) =>
-      [p[0], heightAt(roof, p) + lift, -p[1]]), 3))
-    geom.setIndex(indices)
-    geometries.push(geom)
-    scene.add(new THREE.Mesh(geom, material))
-  }
-  for (const roof of roofs) mesh(roof.ring, roof.holes, roof, roofMaterial, 0)
-  const byId = new Map(roofs.map((roof) => [roof.id, roof]))
-  const panelVertices: number[] = []
-  for (const panel of design.value.panels) {
-    const roof = byId.get(panel.roofFaceId)
-    if (!roof) continue
-    const extra = Math.tan(design.value.layout.tilt * Math.PI / 180) *
-      Math.hypot(panel.corners[3][0] - panel.corners[0][0], panel.corners[3][1] - panel.corners[0][1])
-    for (const vertex of [0, 1, 2, 0, 2, 3]) {
-      const p = panel.corners[vertex]
-      panelVertices.push(p[0], heightAt(roof, p) + 0.08 + (vertex < 2 ? extra : 0), -p[1])
-    }
-  }
-  const panelGeometry = new THREE.BufferGeometry()
-  panelGeometry.setAttribute('position', new THREE.Float32BufferAttribute(panelVertices, 3))
-  geometries.push(panelGeometry)
-  scene.add(new THREE.Mesh(panelGeometry, panelMaterial))
-  const bounds = new THREE.Box3().setFromObject(scene)
-  if (!bounds.isEmpty()) {
-    const center = bounds.getCenter(new THREE.Vector3()), size = bounds.getSize(new THREE.Vector3()).length() || 1
-    const camera = new THREE.OrthographicCamera(-size * 0.9, size * 0.9, size * 0.43, -size * 0.43, 0.1, size * 8)
-    camera.position.copy(center).add(new THREE.Vector3(size, size, size))
-    camera.lookAt(center)
-    renderer.render(scene, camera)
-  }
-  geometries.forEach((geom) => geom.dispose())
-  roofMaterial.dispose()
-  panelMaterial.dispose()
+function refreshModel() {
+  model?.setVisible(!props.plan)
+  if (!props.plan) model?.setData(design.value, toLonLat, props.project.baseElevation)
 }
-watch(() => [design.value.roofs, design.value.panels, preview.value], renderThree, { deep: true, flush: 'post' })
-onMounted(async () => { dialog.value?.showModal(); await Promise.all([load(), listDesigns()]); if (!disposed) void map() })
-onBeforeUnmount(() => { disposed = true; imageryRequest?.abort(); renderer?.dispose(); renderer?.forceContextLoss() })
+watch(() => props.scene, scene => {
+  model?.dispose()
+  model = scene ? new SiteDesignLayer(scene) : undefined
+  refreshModel()
+}, { immediate: true })
+watch(() => [props.plan, design.value.roofs, design.value.panels, design.value.carports,
+  design.value.center, design.value.layout.tilt, design.value.features, design.value.publishedFeatures] as const, refreshModel, { deep: true, flush: 'post' })
+onMounted(async () => { await Promise.all([load(), listDesigns()]) })
+onBeforeUnmount(() => { disposed = true; model?.dispose() })
 </script>
 
 <template>
-  <dialog ref="dialog" class="site-design" @close="emit('close')">
-    <header class="site-head">
-      <div><h2>光伏底图设计</h2><p>{{ project.name }} · {{ design.roofs.length }} 片屋面 · {{ capacity.toFixed(2) }} kWp</p></div>
-      <div class="actions">
-        <button type="button" class="btn btn--ghost" :disabled="busy" @click="load">读取方案</button>
-        <button type="button" class="btn btn--ghost" :disabled="busy || !loaded" @click="newCopy">另存副本</button>
-        <button type="button" class="btn btn--primary" :disabled="busy || !loaded" @click="save()">保存方案</button>
-        <button type="button" class="btn btn--ghost" @click="dialog?.close()">关闭</button>
-      </div>
-    </header>
-    <div class="site-status"><span>{{ imageryStatus }}</span><span role="status">{{ status }}</span><span v-if="error" role="alert">{{ error }}</span></div>
+  <section v-show="plan" class="site-design" :class="{ editing, 'is-panning': panTool }" aria-label="平面绘图工具">
+    <div v-if="editing" class="site-status"><span>{{ imageryStatus }}</span><span role="status">{{ status }}</span><span v-if="error" role="alert">{{ error }}</span></div>
     <div class="site-body">
       <div class="drawing">
-        <div class="actions">
-          <button v-for="[key, label] in ([['roof','绘制屋面'],['hole','绘制禁布区'],['measure','测距'],['select','选择 / 编辑'],['locate','图上定位'],['bounds','框选范围']] as const)" :key="key"
-            type="button" class="btn btn--ghost" :aria-pressed="mode === key" @click="mode = key; draft = []; movingPanel = ''">{{ label }}</button>
-          <button v-if="mode === 'roof' || mode === 'hole'" type="button" class="btn btn--primary" @click="finish">完成轮廓</button>
-          <button type="button" class="btn btn--ghost" :aria-pressed="mode === 'feature'" @click="mode = 'feature'; tab = 'site'; sourcePanel = true; draft = []; movingPanel = ''">绘制要素</button>
-          <button v-if="isServiceArea" type="button" class="btn btn--ghost" @click="loadSatelliteRoofs">卫星屋顶判读</button>
-          <select v-if="mode === 'feature'" v-model="featureCategory" aria-label="绘制类别"><option v-for="(label, key) in categories" :key="key" :value="key">{{ label }}</option></select>
-          <button v-if="mode === 'feature'" type="button" class="btn btn--primary" @click="drawFeature">添加轮廓</button>
-          <button v-if="mode === 'feature' && feature" type="button" class="btn btn--ghost" @click="redrawFeature">替换所选轮廓</button>
-          <button v-if="draft.length" type="button" class="btn btn--ghost" @click="draft.pop()">撤销一点</button>
-          <button v-if="active" type="button" class="btn btn--ghost" @click="fitRoof">适配屋面</button>
-          <button v-if="detailView" type="button" class="btn btn--ghost" @click="detailView = undefined">返回总图</button>
-          <span v-if="mode === 'measure'">{{ measure.toFixed(2) }} m</span>
+        <Teleport defer to="#ne-drawing-tools">
+          <div v-if="editing">
+            <div class="drawing-toolbar" role="group" aria-label="二维方案操作">
+              <button ref="settingsToggle" class="btn btn--ghost" type="button" aria-label="绘图设置" title="绘图设置"
+                :aria-expanded="settingsOpen" aria-controls="ne-plan-settings-panel" @click="settingsOpen = !settingsOpen">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4" /></svg>
+              </button>
+              <button class="btn btn--ghost" type="button" aria-label="保存方案" title="保存方案"
+                :disabled="busy || !loaded" @click="save()">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h13l3 3v15H4z M8 3v6h8V3M8 21v-7h8v7" /></svg>
+              </button>
+            </div>
+        <div v-if="tab === 'carport'" class="drawing-toolbar" role="group" aria-label="车棚绘图工具">
+          <button type="button" class="btn btn--ghost" :aria-pressed="mode === 'carport'" @click="carportMode('carport')" aria-label="场地绘制" title="场地绘制"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.carport" /></svg></button>
+          <button v-if="mode === 'carport'" type="button" class="btn btn--primary" @click="finishCarport" aria-label="完成场地" title="完成场地"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.done" /></svg></button>
+          <button v-if="mode === 'carport' && draft.length" type="button" class="btn btn--ghost" @click="draft.pop()" aria-label="撤销一点" title="撤销一点"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.undo" /></svg></button>
+          <button type="button" class="btn btn--ghost" :aria-pressed="mode === 'charger'" :disabled="!carport" @click="carportMode('charger')" aria-label="布置充电设备" title="布置充电设备"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.charger" /></svg></button>
+          <button type="button" class="btn btn--ghost" @click="carportMode('select')" aria-label="选择场地" title="选择场地"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.select" /></svg></button>
+          <button v-if="detailView" type="button" class="btn btn--ghost" @click="resetView" aria-label="返回总图" title="返回总图"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.reset" /></svg></button>
         </div>
-        <svg ref="sheet" class="plot" :viewBox="viewport"
-          aria-label="光伏屋面平面图" @pointerdown="pick" @pointermove="moveVertex" @pointerup="endVertex" @pointercancel="endVertex">
-          <defs><pattern id="pv-grid" width="10" height="10" patternUnits="userSpaceOnUse"><path d="M0,10 L0,0 L10,0" fill="none" stroke="#698698" stroke-width="0.19" /></pattern></defs>
-          <rect :x="-sheetSize/2" :y="-sheetSize/2" :width="sheetSize" :height="sheetSize" fill="url(#pv-grid)" />
-          <image v-if="basemap" :href="basemap" v-bind="basemapRect" preserveAspectRatio="none" />
-          <image v-if="photoOverlay" :href="photoOverlay" :x="-sheetSize/2" :y="-sheetSize/2" :width="sheetSize" :height="sheetSize" preserveAspectRatio="none" />
-          <image v-if="sourcePanel && raster?.preview && rasterRect" :href="raster.preview" v-bind="rasterRect" preserveAspectRatio="none" />
+        <div v-else class="drawing-toolbar" role="group" aria-label="绘图工具">
+          <button v-for="[key, label, icon] in workspaceDrawingTools" :key="key"
+            type="button" class="btn btn--ghost" :aria-pressed="mode === key" @click="mode = key; draft = []; movingPanel = ''" :aria-label="label" :title="label"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icon" /></svg></button>
+          <button v-if="mode === 'roof' || mode === 'hole'" type="button" class="btn btn--primary" @click="finish" aria-label="完成轮廓" title="完成轮廓"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.done" /></svg></button>
+          <button v-if="tab === 'site'" type="button" class="btn btn--ghost" :aria-pressed="mode === 'feature'" @click="mode = 'feature'; tab = 'site'; sourcePanel = true; draft = []; movingPanel = ''" aria-label="绘制要素" title="绘制要素"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.feature" /></svg></button>
+          <button v-if="tab === 'site' && isServiceArea" type="button" class="btn btn--ghost" @click="loadSatelliteRoofs" aria-label="卫星屋顶判读" title="卫星屋顶判读"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.satellite" /></svg></button>
+          <select class="drawing-category" v-if="mode === 'feature'" v-model="featureCategory" aria-label="绘制类别"><option v-for="(label, key) in categories" :key="key" :value="key">{{ label }}</option></select>
+          <button v-if="mode === 'feature'" type="button" class="btn btn--primary" @click="drawFeature" aria-label="添加轮廓" title="添加轮廓"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.done" /></svg></button>
+          <button v-if="mode === 'feature' && feature" type="button" class="btn btn--ghost" @click="redrawFeature" aria-label="替换所选轮廓" title="替换所选轮廓"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.replace" /></svg></button>
+          <button v-if="draft.length" type="button" class="btn btn--ghost" @click="draft.pop()" aria-label="撤销一点" title="撤销一点"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.undo" /></svg></button>
+          <button v-if="active" type="button" class="btn btn--ghost" @click="fitRoof" aria-label="适配屋面" title="适配屋面"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.fit" /></svg></button>
+          <button v-if="detailView" type="button" class="btn btn--ghost" @click="resetView" aria-label="返回总图" title="返回总图"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.reset" /></svg></button>
+        </div>
+          </div>
+        </Teleport>
+        <svg ref="sheet" class="plot" :viewBox="viewport" preserveAspectRatio="none"
+          aria-label="光伏设计平面图" tabindex="0"
+          @keydown.esc="tab === 'carport' && carportMode('select')"
+          @contextmenu="panTool ? $event.preventDefault() : tab === 'carport' && mode !== 'select' && ($event.preventDefault(), carportMode('select'))" @pointerdown.capture="capturePan" @pointerdown="startDrawing" @pointermove="moveDrawing" @pointerup="endDrawing"
+          @pointercancel="endDrawing" @wheel.prevent="zoomDrawing">
+          <image v-if="editing && photoOverlay" :href="photoOverlay" :x="-sheetSize/2" :y="-sheetSize/2" :width="sheetSize" :height="sheetSize" preserveAspectRatio="none" />
+          <image v-if="editing && sourcePanel && raster?.preview && rasterRect" :href="raster.preview" v-bind="rasterRect" preserveAspectRatio="none" />
+          <polygon v-for="shape in baseShapes" :key="shape.kind + '/' + shape.id"
+            :class="['plan-shape', 'plan-shape--' + shape.kind]" :points="polygon(shape.ring.map(fromLonLat))">
+            <title>{{ shape.name }}</title>
+          </polygon>
           <polyline v-for="(line, index) in cadOverlay" :key="index" :points="polygon(line)" class="cad-line" />
+          <g v-for="site in design.carports" :key="site.id"
+            :class="{ 'carport-active': tab === 'carport' && selectedCarport === site.id }"
+            @pointerdown="tab === 'carport' && mode === 'select' && selectCarport(site.id)">
+            <polygon :points="polygon(site.ring)" class="carport-site" />
+            <polygon v-if="site.canopy.length" :points="polygon(site.canopy)" class="carport-canopy" />
+            <polygon v-for="(bay, index) in site.bays" :key="index" :points="polygon(bay)" class="carport-bay" />
+            <polygon v-for="panel in site.panels" :key="panel.id" :points="polygon(panel.corners)" class="panel" />
+            <circle v-for="({ point, kind }, index) in site.chargers" :key="'charger-' + index"
+              :cx="point[0]" :cy="-point[1]" :r="Math.max(markerSize * 0.55, kind === 'stack' ? 0.6 : 0.25)"
+              :class="['carport-charger', kind]"><title>{{ kind === 'stack' ? '充电堆' : '充电桩' }} {{ index + 1 }}</title></circle>
+            <line v-if="tab === 'carport' && carport?.id === site.id"
+              :x1="site.ring[parking.edge][0]" :y1="-site.ring[parking.edge][1]"
+              :x2="site.ring[(parking.edge + 1) % site.ring.length][0]" :y2="-site.ring[(parking.edge + 1) % site.ring.length][1]"
+              class="carport-edge" />
+          </g>
           <path v-for="roof in design.roofs" :key="roof.id" :d="path(roof)" fill-rule="evenodd"
             :class="['roof', { active: selected === roof.id, unconfirmed: !roof.plane }]" @pointerdown="mode === 'select' && (selected = roof.id)" />
           <polygon v-for="panel in design.panels" :key="panel.id" :points="polygon(panel.corners)"
             :class="['panel', { highlighted: highlight.has(panel.id), moving: movingPanel === panel.id }]"
-            @pointerdown="pickPanel($event, panel.id)" @contextmenu.prevent="tab === 'layout' && removePanel(panel.id)" />
-          <g v-for="item in tab === 'site' && sourcePanel ? design.features : []" :key="item.id"
+            @pointerdown="pickPanel($event, panel.id)" @contextmenu.prevent="!panTool && tab === 'layout' && removePanel(panel.id)" />
+          <g v-for="item in !editing || (tab === 'site' && sourcePanel) ? design.features : []" :key="item.id"
             :class="['site-feature', item.category, { 'is-selected': selectedFeature === item.id, 'needs-review': !item.reviewed }]"
             @pointerdown="mode === 'select' && (selectedFeature = item.id)">
             <circle v-if="item.geometry.type === 'Point'" :cx="item.geometry.coordinates[0]" :cy="-item.geometry.coordinates[1]" :r="markerSize * 1.5" />
             <polyline v-else-if="item.geometry.type === 'LineString'" :points="polygon(item.geometry.coordinates)" fill="none" />
             <path v-else :d="item.geometry.coordinates.map((ring) => 'M ' + polygon(ring) + ' Z').join(' ')" fill-rule="evenodd" />
           </g>
+          <polygon v-for="shape in roofObjects" :key="shape.kind + '/' + shape.id"
+            :class="['plan-shape', 'plan-shape--' + shape.kind]" :points="polygon(shape.ring.map(fromLonLat))">
+            <title>{{ shape.name }}</title>
+          </polygon>
           <polyline v-if="draft.length" :points="polygon(draft)" class="draft" />
           <circle v-for="(point, index) in draft" :key="index" :cx="point[0]" :cy="-point[1]" :r="markerSize * .8" class="draft-point" />
+          <text v-for="(label, index) in measurementLabels" :key="index" class="measurement-label"
+            :x="label.x" :y="label.y - markerSize * 2" :font-size="markerSize * 4"
+            :stroke-width="markerSize">{{ label.distance.toFixed(2) }} m</text>
           <template v-if="mode === 'select' && active">
             <circle v-for="(point, index) in active.ring" :key="index" :cx="point[0]" :cy="-point[1]" :r="markerSize"
               :class="['vertex', { 'split-vertex': splitVertex === index }]" @pointerdown.stop="startVertex($event, index)" />
@@ -1099,16 +1293,84 @@ onBeforeUnmount(() => { disposed = true; imageryRequest?.abort(); renderer?.disp
               :r="markerSize" class="vertex" @pointerdown.stop="startFeatureVertex($event, index)" />
           </template>
         </svg>
-        <p v-if="movingPanel">点击组件左下角的新位置，或点击「选择 / 编辑」取消。</p>
-        <p v-else-if="mode === 'bounds'">依次点击设计范围的两个对角点。</p>
-        <p v-else-if="tab === 'layout'">选择模式下点击组件可移动，右键可移除。</p>
+        <p v-if="editing && mode === 'carport'">沿场地边界依次点击，绘制后选择「完成场地」。</p>
+        <p v-else-if="editing && mode === 'charger'">在选中场地内点击布置{{ chargingKind === 'stack' ? '充电堆' : '充电桩' }}。右键结束布置。</p>
+        <p v-else-if="editing && movingPanel">点击组件左下角的新位置，或点击「选择 / 编辑」取消。</p>
+        <p v-else-if="editing && mode === 'bounds'">依次点击设计范围的两个对角点。</p>
+        <p v-else-if="editing && tab === 'layout'">选择模式下点击组件可移动，右键可移除。</p>
       </div>
-      <aside class="design-tools">
-        <nav class="actions" aria-label="设计步骤">
-          <button type="button" class="btn btn--ghost" :aria-pressed="tab === 'site'" @click="tab = 'site'">底图与屋面</button>
-          <button type="button" class="btn btn--ghost" :aria-pressed="tab === 'layout'" @click="tab = 'layout'; mode = 'select'">组件布局</button>
-          <button type="button" class="btn btn--ghost" :aria-pressed="tab === 'electrical'" @click="tab = 'electrical'; mode = 'select'">电气初设</button>
+      <Teleport defer to="#ne-plan-settings">
+      <aside v-if="editing" v-show="settingsOpen" id="ne-plan-settings-panel" class="design-tools"
+        aria-label="绘图设置" @keydown.esc.stop="closeSettings">
+        <header class="site-head">
+          <div><h2>{{ workspace === 'survey' ? '3D 场景搭建与屋面／场地识别' : '3D 设计与组件／微电网布设' }}</h2><p>{{ design.roofs.length }} 片屋面 · {{ capacity.toFixed(2) }} kWp</p></div>
+          <button type="button" class="btn btn--ghost settings-close" @click="closeSettings">收起</button>
+          <div class="actions">
+            <button type="button" class="btn btn--ghost" :disabled="busy" @click="load()">读取方案</button>
+            <button type="button" class="btn btn--ghost" :disabled="busy || !loaded" @click="newCopy">另存副本</button>
+            <button type="button" class="btn btn--primary" :disabled="busy || !loaded" @click="save()">保存方案</button>
+          </div>
+        </header>
+        <nav v-if="workspace === 'design'" class="actions" aria-label="布设步骤">
+          <button type="button" class="btn btn--ghost" :aria-pressed="tab === 'layout'" @click="selectTab('layout')">组件布局</button>
+          <button type="button" class="btn btn--ghost" :aria-pressed="tab === 'electrical'" @click="selectTab('electrical')">电气初设</button>
+          <button type="button" class="btn btn--ghost" :aria-pressed="tab === 'carport'" @click="carportMode('select')">车位、车棚与充电</button>
+          <button type="button" class="btn btn--ghost" @click="emit('openMicrogrid')">三维光储充方案</button>
         </nav>
+        <template v-if="tab === 'carport'">
+          <section>
+            <h3>车棚场地</h3>
+            <label>场地<select :value="selectedCarport" @change="selectCarport(($event.target as HTMLSelectElement).value)">
+              <option value="">请选择场地</option>
+              <option v-for="(site, index) in design.carports" :key="site.id" :value="site.id">场地 {{ index + 1 }} · {{ site.bays.length }} 个车位</option>
+            </select></label>
+            <p v-if="!carport">使用图上方的「场地绘制」添加场地。</p>
+            <div v-else class="actions">
+              <button type="button" class="btn btn--ghost" @click="focusCarport">定位场地</button>
+              <button type="button" class="btn btn--ghost" @click="removeCarport">删除场地</button>
+            </div>
+          </section>
+          <template v-if="carport">
+            <section>
+              <h3>车位排布</h3>
+              <form @submit.prevent="placeParking">
+                <label>基准边<select v-model.number="parking.edge">
+                  <option v-for="(_, index) in carport.ring" :key="index" :value="index">边 {{ index + 1 }}</option>
+                </select></label>
+                <div class="actions">
+                  <button type="button" class="btn btn--ghost" @click="parking.width = 2.4; parking.depth = 5.3">普通车位</button>
+                  <button type="button" class="btn btn--ghost" @click="parking.width = 3.5; parking.depth = 16">重卡车位</button>
+                </div>
+                <div class="fields">
+                  <label>车位长（m）<input v-model.number="parking.depth" type="number" min="0.5" step="any" required /></label>
+                  <label>车位宽（m）<input v-model.number="parking.width" type="number" min="0.5" step="any" required /></label>
+                  <label>数量<input v-model.number="parking.count" type="number" min="1" max="200" required /></label>
+                  <label>车位间距（m）<input v-model.number="parking.gap" type="number" min="0" step="any" required /></label>
+                </div>
+                <label class="check"><input v-model="parking.covered" type="checkbox" /> 添加车棚</label>
+                <p v-if="carport.panels.length">重新排布车位会清除该车棚的现有组件。</p>
+                <button type="submit" class="btn btn--primary">排布车位</button>
+              </form>
+            </section>
+            <section>
+              <h3>充电设备</h3>
+              <label>设备类型<select v-model="chargingKind"><option value="pile">充电桩</option><option value="stack">充电堆</option></select></label>
+              <div class="actions">
+                <button type="button" class="btn btn--ghost" @click="carportMode('charger')">在图上布置</button>
+                <button type="button" class="btn btn--ghost" :disabled="!carport.chargers.length" @click="carport.chargers.pop()">撤销最后一台</button>
+              </div>
+              <p>已布置 {{ carport.chargers.filter(device => device.kind === 'pile').length }} 台充电桩 · {{ carport.chargers.filter(device => device.kind === 'stack').length }} 台充电堆</p>
+            </section>
+            <section>
+              <h3>光伏组件</h3>
+              <p>{{ design.module.width }} × {{ design.module.length }} m · {{ design.module.watts }} W/块</p>
+              <p>本场地 {{ carport.panels.length }} 块 · {{ (carport.panels.length * design.module.watts / 1000).toFixed(2) }} kWp</p>
+              <div class="actions">
+                <button type="button" class="btn btn--primary" :disabled="!carport.canopy.length" @click="layCarportModules">铺设组件</button>
+              </div>
+            </section>
+          </template>
+        </template>
         <template v-if="tab === 'site'">
           <section>
             <h3>站址定位</h3>
@@ -1241,7 +1503,6 @@ onBeforeUnmount(() => { disposed = true; imageryRequest?.abort(); renderer?.disp
               <button class="btn btn--primary" type="submit">生成组件布局</button>
             </form>
             <div v-for="roof in design.roofs" :key="roof.id" class="roof-count">{{ roof.name }} · {{ design.panels.filter(({roofFaceId}) => roofFaceId === roof.id).length }} 块{{ roof.plane ? '' : ' · 待定高' }}</div>
-            <button class="btn btn--ghost" type="button" :disabled="!design.panels.length || !!roofConflicts.length" @click="showFeasibility">使用此布局测算发电</button>
           </section>
         </template>
         <template v-if="tab === 'electrical'">
@@ -1280,12 +1541,10 @@ onBeforeUnmount(() => { disposed = true; imageryRequest?.abort(); renderer?.disp
             </div>
           </section>
         </template>
-        <section v-show="tab !== 'electrical' && design.roofs.some(({plane}) => plane)">
-          <h3>屋面三维预览</h3><canvas ref="preview" class="roof-preview" aria-label="三维屋面与组件" />
-        </section>
       </aside>
+      </Teleport>
     </div>
-  </dialog>
+  </section>
 </template>
 
 <style scoped>
@@ -1294,19 +1553,42 @@ onBeforeUnmount(() => { disposed = true; imageryRequest?.abort(); renderer?.disp
 .site-feature.parking { fill: #34d39955; stroke: #34d399; }
 .site-feature.needs-review { stroke-dasharray: 1 0.7; }
 .site-feature.is-selected { stroke: #fef08a; stroke-width: 0.65; }
-.site-design { width: min(1360px, calc(100% - 1.3rem)); max-height: 94vh; padding: 1rem; background: #111e28; color: #edf5fa; border: 1px solid #50616d; border-radius: .55rem; }
-.site-design::backdrop { background: #050d15d9; }
-.site-head, .actions, .site-status { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.site-head { justify-content: space-between; }
-h2, h3, p { margin: 0 0 .4rem; }
-.site-head p, .site-status, .drawing p { color: #b7c9d3; }
-.site-status { min-height: 2rem; gap: 1rem; }
-[role=alert], .design-error { color: #ffb49f; }
-.site-body { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(320px, 1fr); gap: 1rem; }
-.plot { width: 100%; height: min(68vh, 660px); background: #0a161f; touch-action: none; cursor: crosshair; }
-.drawing .actions { margin-bottom: .5rem; }
-.design-tools { overflow: auto; max-height: 74vh; padding-right: .4rem; }
-.design-tools nav { position: sticky; top: 0; background: #111e28; padding-bottom: .5rem; z-index: 1; }
+.site-design { position:absolute; inset:0; z-index:16; padding:0; border:0; pointer-events:none; color:#edf5fa; }
+.site-head, .actions, .site-status { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; }
+.site-head { padding-bottom:9px; margin-bottom:8px; border-bottom:1px solid #344b5b; }
+.site-head h2 { font-size:15px; }
+.settings-close { margin-left: auto; }
+.site-head > .actions { flex-basis: 100%; }
+h2, h3, p { margin:0 0 .4rem; }
+.site-head p, .site-status, .drawing p { color:#b7c9d3; font-size:12px; }
+.site-status { position:absolute; z-index:2; bottom:14px; left:18px; max-width:60%; padding:6px 9px; background:#111e28; border-radius:4px; }
+[role=alert], .design-error { color:#ffb49f; }
+.site-body,.drawing { display:contents; }
+.plot { position:absolute; z-index:0; inset:0; width:100%; height:100%; touch-action:none; pointer-events:none; }
+.editing .plot { cursor:crosshair; pointer-events:auto; }
+.drawing-toolbar {
+  position: relative;
+  display: grid; gap: 2px;
+  margin-top: 4px; padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.drawing-toolbar .btn { width: 30px; height: 26px; padding: 0; }
+.drawing-toolbar .btn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.drawing-category {
+  position: absolute; left: calc(100% + 6px); top: 0; width: max-content; max-width: none;
+  padding: 4px 6px; border-radius: 3px; background: #111e28; white-space: nowrap;
+}
+.is-panning.editing .plot { cursor: grab; }
+.is-panning.editing .plot:active { cursor: grabbing; }
+.drawing > p { position:absolute; bottom:45px; left:18px; max-width:55%; padding:5px 8px; background:#111e28; }
+.design-tools {
+  position: absolute; z-index: 1; top: 100%; left: 60px;
+  width: min(370px, calc(100% - 72px)); max-height: min(680px, calc(100dvh - 235px));
+  padding: 10px 12px; overflow: auto; box-sizing: border-box;
+  color: #edf5fa; background: #111e28; border: 1px solid #50616d; border-radius: 6px;
+  box-shadow: 10px 12px 28px #0006; pointer-events: auto;
+}
+.design-tools nav { position:sticky; top:-10px; background:#111e28; padding-bottom:.5rem; z-index:1; }
 section { padding: .7rem 0; border-top: 1px solid #344b5b; }
 label { display: grid; gap: .2rem; margin-bottom: .35rem; color: #dce7ed; }
 label.check { display: flex; align-items: center; }
@@ -1315,19 +1597,41 @@ input, select, textarea { border: 1px solid #526873; background: #0a171f; color:
 .roof { fill: #65c9ef40; stroke: #7bd8f5; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 .roof.active { stroke: #f7ba5e; }
 .roof.unconfirmed { stroke-dasharray: 4 3; }
+.plan-shape { vector-effect: non-scaling-stroke; stroke-width: 1; pointer-events: none; }
+.plan-shape--building { fill: #162831b3; stroke: #d9ebf3; stroke-width: 1.5; }
+.plan-shape--pv { fill: #245f96; stroke: #95caff; }
+.plan-shape--storage { fill: #d2bd88; stroke: #fff1c7; }
+.plan-shape--charger { fill: #46997c; stroke: #b6fce1; }
+.plan-shape--roof-vent { fill: #235969; stroke: #8ef1ee; stroke-width: 1.5; }
+.plan-shape--roof-obstacle { fill: #864425; stroke: #ffd29c; stroke-width: 1.5; stroke-dasharray: 4 2; }
+.carport-site { fill: #2867af55; stroke: #7da6d7; }
+.carport-active .carport-site { stroke: #f7ba5e; }
+.carport-canopy { fill: #2867af55; stroke: #8abfff; stroke-dasharray: 3 2; }
+.carport-bay { fill: #6f9acd20; stroke: #d5e9fb; }
+.carport-edge { stroke: #ffd183; stroke-width: 3; pointer-events: none; }
+.carport-charger { fill: #79eeb9; stroke: #103f35; }
+.carport-charger.stack { fill: #f7ba5e; }
+.carport-site, .carport-bay, .carport-canopy, .carport-charger, .carport-edge { vector-effect: non-scaling-stroke; }
 .panel { fill: #15487d; stroke: #a4c7ea; stroke-width: .45px; vector-effect: non-scaling-stroke; }
 .panel.highlighted, .panel.moving { fill: #edaf4e; }
 .draft { fill: none; stroke: #f7ba5e; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.measurement-label {
+  fill: #ffe0a6;
+  stroke: #101820;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  text-anchor: middle;
+  font-weight: 650;
+  pointer-events: none;
+}
 .draft-point, .vertex { fill: #f7ba5e; }
 .vertex { cursor: grab; }
 .vertex.split-vertex { fill: #fff; }
 .cad-line { fill: none; stroke: #f4c478; stroke-width: 1px; vector-effect: non-scaling-stroke; pointer-events: none; }
 .photo-source { display: block; width: auto; height: auto; max-width: 100%; max-height: 140px; cursor: crosshair; }
-.roof-preview { width: 100%; height: auto; background: #0a171f; }
 .roof-count, .circuit-row { padding: .25rem 0; border-bottom: 1px solid #344b5b; }
 .circuit-row { display: grid; grid-template-columns: 1.2fr 1fr 1fr; align-items: center; gap: .45rem; }
 .topology { margin-top: .7rem; }
 .tracker { margin-left: .6rem; padding-left: .6rem; border-left: 1px solid #647d8d; }
 .btn[aria-pressed=true] { color: #ffc878; border-color: #a97935; }
-@media (max-width: 850px) { .site-body { grid-template-columns: 1fr; } .design-tools { max-height: none; } .plot { height: 50vh; } }
 </style>

@@ -1,3 +1,4 @@
+import type { DetailedBuilding } from '@/lib/newenergy/buildingDetail'
 import { defineStore } from 'pinia'
 import type {
   EnergyConstraints,
@@ -23,7 +24,6 @@ import {
 } from '@/lib/newenergy/engine'
 
 import { SERVICE_AREA_DWG, SERVICE_AREA_ID, SERVICE_AREA_LEGACY_CENTER } from '@/lib/newenergy/serviceArea'
-import { extentFromCenterSize } from '@/lib/geo'
 
 const STORE_KEY = 'geoforge.studio.newenergy.v1'
 
@@ -46,6 +46,7 @@ export interface NewEnergyProjectState {
   /** 参数联动：约束/目标调整后即时重排 */
   liveAdjust: boolean
   /** 配套建筑（研发展厅等）手动位置偏移，键为建筑 ID */
+  detailedBuildings: Record<string, DetailedBuilding>
   buildingOffsets: Record<string, [number, number]>
 }
 
@@ -54,9 +55,11 @@ interface PersistedProject {
   zones: EnergyZone[]
   constraints: EnergyConstraints
   objectives: EnergyObjectives
+  schemes?: EnergyScheme[]
   activeSchemeId: string
   analyzedAt: number | null
   recognition: EnergyRecognitionResult | null
+  detailedBuildings?: Record<string, DetailedBuilding>
   buildingOffsets?: Record<string, [number, number]>
 }
 
@@ -162,6 +165,7 @@ function buildState(project: Project): NewEnergyProjectState {
     recognition: null,
     liveAdjust: false,
     buildingOffsets: {},
+    detailedBuildings: {},
   }
 }
 
@@ -210,8 +214,7 @@ export const useNewEnergyStore = defineStore('newEnergy', {
       const persisted = this.persistedFor(project.id)
       let record: NewEnergyProjectState
       if (persisted) {
-        const legacyExtent = project.id === SERVICE_AREA_ID ? extentFromCenterSize(SERVICE_AREA_LEGACY_CENTER, 0.28, 0.21) : null
-        const legacyProject = legacyExtent ? { ...project, extent: legacyExtent } : null
+        const legacyProject = project.id === SERVICE_AREA_ID ? { ...project, center: SERVICE_AREA_LEGACY_CENTER } : null
         const zones = persisted.zones.map((saved) => {
           let zone = saved
           if (legacyProject && Math.abs(saved.center[0] - SERVICE_AREA_LEGACY_CENTER[0]) < 0.02 && Math.abs(project.center[0] - saved.center[0]) > 0.1) {
@@ -224,7 +227,7 @@ export const useNewEnergyStore = defineStore('newEnergy', {
           const check = checkZone(zone, persisted.constraints)
           return { ...zone, suitable: check.suitable, excludedReason: check.reason }
         })
-        const schemes = buildSchemes(
+        const schemes = persisted.schemes ?? buildSchemes(
           project,
           zones,
           persisted.constraints,
@@ -247,6 +250,7 @@ export const useNewEnergyStore = defineStore('newEnergy', {
           progress: 100,
           recognition: persisted.recognition,
           liveAdjust: false,
+          detailedBuildings: persisted.detailedBuildings ?? {},
           buildingOffsets: persisted.buildingOffsets ?? {},
         }
       } else {
@@ -265,16 +269,77 @@ export const useNewEnergyStore = defineStore('newEnergy', {
         zones: record.zones.map((z) => ({ ...z })),
         constraints: { ...record.constraints },
         objectives: { ...record.objectives },
+        schemes: record.schemes,
         activeSchemeId: record.activeSchemeId,
         analyzedAt: record.analyzedAt,
         recognition: record.recognition,
+        detailedBuildings: record.detailedBuildings,
         buildingOffsets: { ...record.buildingOffsets },
       }
       try {
         localStorage.setItem(STORE_KEY, JSON.stringify(root))
+        return true
       } catch {
-        /* ignore quota errors */
+        return false
       }
+    },
+
+    saveScheme(project: Project, details: Pick<EnergyScheme, 'name' | 'strategy'>, schemeId?: string): boolean {
+      const name = details.name.trim()
+      if (!name) return false
+      this.ensure(project)
+      const record = this.records[project.id]!
+      const strategy = details.strategy.trim()
+      const previous = record.schemes
+      const previousActive = record.activeSchemeId
+      if (schemeId) {
+        if (!previous.some((scheme) => scheme.id === schemeId)) return false
+        record.schemes = previous.map((scheme) => scheme.id === schemeId ? { ...scheme, name, strategy } : scheme)
+      } else {
+        let seed = project.seed + 104
+        while (previous.some((scheme) => scheme.id === `custom-scheme-${seed}`)) seed++
+        const scheme = optimizeLayout({
+          project,
+          zones: record.zones,
+          constraints: record.constraints,
+          objectives: record.objectives,
+          seed,
+          name,
+          strategy,
+        })
+        scheme.id = `custom-scheme-${seed}`
+        record.schemes = [...previous, scheme]
+        record.activeSchemeId = scheme.id
+      }
+      if (this.persist(project.id)) return true
+      record.schemes = previous
+      record.activeSchemeId = previousActive
+      return false
+    },
+
+    deleteScheme(projectId: string, schemeId: string): boolean {
+      const record = this.records[projectId]
+      if (!record?.schemes.some((scheme) => scheme.id === schemeId)) return false
+      const previous = record.schemes
+      const previousActive = record.activeSchemeId
+      record.schemes = previous.filter((scheme) => scheme.id !== schemeId)
+      if (previousActive === schemeId) {
+        record.activeSchemeId = (record.schemes.find((scheme) => scheme.recommended) ?? record.schemes[0])?.id ?? ''
+      }
+      if (this.persist(projectId)) return true
+      record.schemes = previous
+      record.activeSchemeId = previousActive
+      return false
+    },
+
+    saveDetailedBuilding(project: Project, building: DetailedBuilding) {
+      const record = this.ensure(project)
+      const previous = record.detailedBuildings[building.id]
+      record.detailedBuildings[building.id] = building
+      if (this.persist(project.id)) return true
+      if (previous) record.detailedBuildings[building.id] = previous
+      else delete record.detailedBuildings[building.id]
+      return false
     },
 
     activeScheme(projectId: string): EnergyScheme | null {
@@ -349,8 +414,6 @@ export const useNewEnergyStore = defineStore('newEnergy', {
         const check = checkZone(zone, record.constraints)
         return { ...zone, suitable: check.suitable, excludedReason: check.reason, enabled: check.suitable }
       })
-      record.schemes = buildSchemes(project, record.zones, record.constraints, record.objectives)
-      record.activeSchemeId = (record.schemes.find((s) => s.recommended) ?? record.schemes[0])?.id ?? ''
       record.analyzedAt = Date.now()
       record.analyzing = false
       this.persist(project.id)
@@ -364,11 +427,16 @@ export const useNewEnergyStore = defineStore('newEnergy', {
         const check = checkZone(zone, record.constraints)
         return { ...zone, suitable: check.suitable, excludedReason: check.reason }
       })
-      record.schemes = buildSchemes(project, record.zones, record.constraints, record.objectives)
-      const best = record.schemes.find((s) => s.recommended) ?? record.schemes[0]
-      record.activeSchemeId = best?.id ?? ''
+      const generated = buildSchemes(project, record.zones, record.constraints, record.objectives)
+      const previous = new Map(record.schemes.map((scheme) => [scheme.id, scheme]))
+      for (const scheme of generated) {
+        const saved = previous.get(scheme.id)
+        previous.set(scheme.id, saved ? { ...scheme, name: saved.name, strategy: saved.strategy } : scheme)
+      }
+      record.schemes = [...previous.values()]
+      record.activeSchemeId ||= (generated.find((s) => s.recommended) ?? generated[0])?.id ?? ''
       this.persist(project.id)
-      return record.schemes
+      return generated
     },
 
     updateConstraints(project: Project, patch: Partial<EnergyConstraints>) {
@@ -404,7 +472,7 @@ export const useNewEnergyStore = defineStore('newEnergy', {
       const record = this.ensure(project)
       const current = this.activeScheme(project.id)
       if (!current) return
-      const seed = Number(current.id.replace('scheme-', '')) || project.seed + 100
+      const seed = Number(current.id.replace(/^(?:custom-)?scheme-/, '')) || project.seed + 100
       const next = optimizeLayout({
         project,
         zones: record.zones,

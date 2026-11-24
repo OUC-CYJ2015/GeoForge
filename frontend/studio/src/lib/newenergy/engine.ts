@@ -1,6 +1,7 @@
 import { equipmentModel, PV_WIDTH_M, PV_DEPTH_M } from './equipment'
 import { SERVICE_AREA_ID, SERVICE_AREA_LAYERS, SERVICE_AREA_STALLS, SERVICE_AREA_STALL_WIDTH } from './serviceArea'
 import { clamp, extentHeightKm, extentWidthKm } from '@/lib/geo'
+import { createProjectGrid } from '@/lib/projectGrid'
 import type {
   EnergyConstraints,
   EnergyFacility,
@@ -63,20 +64,13 @@ export function mulberry32(seed: number) {
 
 /** 项目局部米制坐标（X 东 / Z 南）→ 经纬度 */
 export function localToLonLat(project: Project, x: number, z: number): [number, number] {
-  const widthM = Math.max(200, extentWidthKm(project.extent) * 1000)
-  const heightM = Math.max(200, extentHeightKm(project.extent) * 1000)
-  const lon = project.extent.west + (x / widthM + 0.5) * (project.extent.east - project.extent.west)
-  const lat = project.extent.north - (z / heightM + 0.5) * (project.extent.north - project.extent.south)
+  const { lon, lat } = createProjectGrid(project.center).toLonLat(x, z)
   return [lon, lat]
 }
 
 /** 经纬度 → 项目局部米制坐标 */
 export function lonLatToLocal(project: Project, lon: number, lat: number): { x: number; z: number } {
-  const widthM = Math.max(200, extentWidthKm(project.extent) * 1000)
-  const heightM = Math.max(200, extentHeightKm(project.extent) * 1000)
-  const x = ((lon - project.extent.west) / (project.extent.east - project.extent.west) - 0.5) * widthM
-  const z = (0.5 - (lat - project.extent.south) / (project.extent.north - project.extent.south)) * heightM
-  return { x, z }
+  return createProjectGrid(project.center).toLocal(lon, lat)
 }
 
 interface ZoneSlot {

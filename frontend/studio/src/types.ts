@@ -408,6 +408,16 @@ export interface EnergyObjectives {
 
 /** 光储充设施实例 */
 export interface EnergyFacility {
+  roofMount?: { tilt: number; azimuth: number; edge: number; obstacleGap: number; height: number; portrait?: boolean }
+  rooftop?: {
+    surfaceElevation?: number
+    slopeX?: number
+    slopeZ?: number
+    buildingId: string
+    faceId?: string
+    elevation?: number
+    needsAdjustment: boolean
+  }
   model?: EnergyFacilityModel
   panelWidthM?: number
   panelDepthM?: number
@@ -522,6 +532,8 @@ export interface TerrainParams {
   demLevel: number
   /** 影像层级 */
   imageLevel: number
+  /** 服务端影像下载源。旧项目未设置时使用服务端默认源。 */
+  mapSource?: 'ArcGIS' | 'OSM' | 'Tianditu'
   /** 是否下载卫星影像 */
   includeImagery: boolean
   /** 并发线程数 */

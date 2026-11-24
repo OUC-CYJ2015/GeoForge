@@ -213,7 +213,7 @@ async function hydrate(scene: TerrainScene, p: Project) {
     try {
       const result = await loadServiceTerrain({
         baseUrl: `/api/v1/projects/${p.serviceProjectId}/tiles/`,
-        center: p.center,
+        projection: scene.projectGrid,
         maxTiles: 48,
         onProgress: (done, total) => {
           terrainProgress.value = `${done}/${total}`

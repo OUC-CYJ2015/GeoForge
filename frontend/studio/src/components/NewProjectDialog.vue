@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectsStore } from '@/stores/projects'
-import type { Project } from '@/types'
+import { MODE_HOME_ROUTE } from '@/stores/system'
+import type { Extent, Project, TerrainParams } from '@/types'
 import MapCanvas from '@/components/MapCanvas.vue'
+import TerrainDownloadFields from '@/components/TerrainDownloadFields.vue'
 import { toast } from '@/lib/toast'
-import { extentAreaSqKm, extentFromCenterSize, fmtArea } from '@/lib/geo'
+import { extentAreaSqKm, extentCenter, extentFromCenterSize, extentHeightKm, extentWidthKm, fmtArea } from '@/lib/geo'
 import { CRS_LIST, crsById, zoneForLon } from '@/lib/crs'
+import { extentFromKml } from '@/lib/kml'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'created', p: Project): void }>()
@@ -14,6 +17,11 @@ const emit = defineEmits<{ (e: 'update:open', v: boolean): void; (e: 'created', 
 const router = useRouter()
 const store = useProjectsStore()
 const error = ref('')
+const map = ref<InstanceType<typeof MapCanvas>>()
+const kmlInput = ref<HTMLInputElement>()
+const selectedExtent = ref<Extent>()
+const drawing = ref(false)
+let importRevision = 0
 
 const form = reactive({
   name: '',
@@ -29,20 +37,26 @@ const form = reactive({
   demLevel: 12,
   imageLevel: 16,
   includeImagery: true,
+  mapSource: 'ArcGIS' as TerrainParams['mapSource'],
+  threads: 4,
 })
 
 const crs = computed(() => crsById(form.crs))
-const draftExtent = computed(() => extentFromCenterSize([form.lon, form.lat], form.widthKm, form.heightKm))
+const draftExtent = computed(() => selectedExtent.value ?? extentFromCenterSize([form.lon, form.lat], form.widthKm, form.heightKm))
 const draftArea = computed(() => extentAreaSqKm(draftExtent.value))
 
 watch(
   () => props.open,
   (open) => {
-    if (!open) return
+    if (!open) {
+      drawing.value = false
+      importRevision++
+      return
+    }
     error.value = ''
     if (!form.name) {
       form.name = `地形项目 ${String(store.projects.length + 1).padStart(2, '0')}`
-      form.subtitle = '新建 · 待下载地形'
+      form.subtitle = ''
     }
   },
 )
@@ -60,47 +74,102 @@ function close() {
 }
 
 function onKey(event: KeyboardEvent) {
-  if (event.key === 'Escape' && props.open) close()
+  if (event.key !== 'Escape' || !props.open) return
+  if (drawing.value) drawing.value = false
+  else close()
 }
 
 onMounted(() => window.addEventListener('keydown', onKey))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
-function submit() {
+function setExtent(extent: Extent) {
+  importRevision++
+  selectedExtent.value = extent
+  const [lon, lat] = extentCenter(extent)
+  form.lon = Number(lon.toFixed(6))
+  form.lat = Number(lat.toFixed(6))
+  form.widthKm = Number(extentWidthKm(extent).toFixed(3))
+  form.heightKm = Number(extentHeightKm(extent).toFixed(3))
+  drawing.value = false
+  error.value = ''
+}
+
+async function fitMap() {
+  await nextTick()
+  map.value?.fit()
+}
+
+function editCoordinates() {
+  importRevision++
+  selectedExtent.value = undefined
+  error.value = ''
+  void fitMap()
+}
+
+async function importKml(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  const revision = ++importRevision
+  try {
+    const extent = extentFromKml(await file.text())
+    if (revision !== importRevision || !props.open) return
+    setExtent(extent)
+    await fitMap()
+  } catch (cause) {
+    if (revision === importRevision && props.open) {
+      error.value = cause instanceof Error ? cause.message : '读取 KML 文件失败'
+    }
+  }
+}
+
+function submit(destination: 'project' | 'setup') {
   if (!form.name.trim()) {
     error.value = '请填写项目名称'
     return
   }
-  if (form.widthKm < 0.5 || form.heightKm < 0.5) {
-    error.value = '范围尺寸需大于 0.5 km'
+  const extent = draftExtent.value
+  if (![form.lon, form.lat, form.widthKm, form.heightKm].every(Number.isFinite) ||
+      Math.abs(form.lon) > 180 || Math.abs(form.lat) > 85 ||
+      extent.west < -180 || extent.east > 180 || extent.east <= extent.west ||
+      extent.south < -85 || extent.north > 85 || extent.north <= extent.south) {
+    error.value = '请设置有效的地图范围（纬度 ±85°，范围不能跨越日期变更线）'
     return
   }
-  if (form.widthKm > 200 || form.heightKm > 200) {
-    error.value = '演示数据源支持的最大范围为 200 km'
+  const width = selectedExtent.value ? extentWidthKm(extent) : form.widthKm
+  const height = selectedExtent.value ? extentHeightKm(extent) : form.heightKm
+  if (Math.min(width, height) < 0.5 || Math.max(width, height) > 200) {
+    error.value = '范围宽度和高度均需在 0.5–200 km 之间'
     return
   }
   const project = store.create({
     name: form.name.trim(),
-    subtitle: form.subtitle.trim() || '新建项目 · 待下载地形',
+    subtitle: form.subtitle.trim() || '新建项目',
     center: [form.lon, form.lat],
     widthKm: form.widthKm,
     heightKm: form.heightKm,
+    extent,
     crs: form.crs,
     zone: crs.value.needsZone ? form.zone : null,
     params: {
       demLevel: form.demLevel,
       imageLevel: form.imageLevel,
       includeImagery: form.includeImagery,
-      threads: 4,
+      mapSource: form.mapSource,
+      threads: form.threads,
     },
     baseElevation: Math.round(form.baseElevation),
     relief: Math.round(form.relief),
     tags: [crs.value.short, `${form.widthKm.toFixed(0)}×${form.heightKm.toFixed(0)} km`],
   })
-  toast(`已创建「${project.name}」，可设置范围并下载地形`, 'ok')
+  toast(`已创建「${project.name}」`, 'ok')
   emit('created', project)
   emit('update:open', false)
-  router.push({ name: 'setup', params: { id: project.id } })
+  router.push({
+    name: destination === 'setup' ? 'setup' : MODE_HOME_ROUTE[project.system],
+    params: { id: project.id },
+  })
 }
 </script>
 
@@ -130,16 +199,16 @@ function submit() {
             <div class="field">
               <label class="field__label">中心点（WGS84）</label>
               <div class="row2">
-                <input v-model.number="form.lon" class="input" type="number" step="0.001" />
-                <input v-model.number="form.lat" class="input" type="number" step="0.001" />
+                <input v-model.number="form.lon" aria-label="中心经度" class="input" type="number" step="any" @change="editCoordinates" />
+                <input v-model.number="form.lat" aria-label="中心纬度" class="input" type="number" step="any" @change="editCoordinates" />
               </div>
             </div>
 
             <div class="field">
               <label class="field__label">范围尺寸（km）</label>
               <div class="row2">
-                <input v-model.number="form.widthKm" class="input" type="number" min="0.5" step="0.5" />
-                <input v-model.number="form.heightKm" class="input" type="number" min="0.5" step="0.5" />
+                <input v-model.number="form.widthKm" aria-label="范围宽度" class="input" type="number" min="0.5" step="any" @change="editCoordinates" />
+                <input v-model.number="form.heightKm" aria-label="范围高度" class="input" type="number" min="0.5" step="any" @change="editCoordinates" />
               </div>
             </div>
 
@@ -166,33 +235,34 @@ function submit() {
               </div>
             </div>
 
-            <div class="row2">
-              <div class="field">
-                <label class="field__label">高程层级</label>
-                <select v-model.number="form.demLevel" class="input">
-                  <option v-for="z in [10, 11, 12, 13, 14]" :key="z" :value="z">Z{{ z }}</option>
-                </select>
-              </div>
-              <div class="field">
-                <label class="field__label">影像层级</label>
-                <select v-model.number="form.imageLevel" class="input" :disabled="!form.includeImagery">
-                  <option v-for="z in [14, 15, 16, 17, 18]" :key="z" :value="z">Z{{ z }}</option>
-                </select>
-              </div>
-            </div>
-
-            <label class="inline-toggle">
-              <button class="switch" :class="{ 'is-on': form.includeImagery }" @click.prevent="form.includeImagery = !form.includeImagery" />
-              <span>同时下载卫星影像</span>
-            </label>
-
-            <p v-if="error" class="form-error">{{ error }}</p>
+            <fieldset class="modal__download">
+              <legend class="field__label">地形下载参数</legend>
+              <TerrainDownloadFields
+                v-model:dem-level="form.demLevel"
+                v-model:image-level="form.imageLevel"
+                v-model:include-imagery="form.includeImagery"
+                v-model:map-source="form.mapSource"
+                v-model:threads="form.threads"
+              />
+            </fieldset>
           </div>
 
           <aside class="modal__preview">
-            <div class="modal__map">
-              <MapCanvas :extent="draftExtent" compact :show-handles="false" :interactive="false" />
+            <div class="modal__map-actions">
+              <button class="btn btn--sm" type="button" :aria-pressed="drawing" @click="drawing = !drawing">
+                {{ drawing ? '取消绘制' : '绘制矩形' }}
+              </button>
+              <button class="btn btn--sm" type="button" @click="kmlInput?.click()">导入 KML</button>
+              <button class="btn btn--sm" type="button" @click="fitMap">定位范围</button>
+              <input ref="kmlInput" type="file" accept=".kml,application/vnd.google-earth.kml+xml" hidden @change="importKml" />
             </div>
+            <div class="modal__map">
+              <MapCanvas ref="map" :extent="draftExtent" compact interactive :drawing="drawing"
+                @update:extent="setExtent" @draw:extent="setExtent" />
+            </div>
+            <p class="modal__note" aria-live="polite">
+              {{ drawing ? '在地图上拖拽，松开后完成矩形。' : '可拖动范围框和控制点。导入 KML 后采用其经纬度外接矩形。' }}
+            </p>
             <div class="modal__facts">
               <div class="kv"><span class="kv__k">覆盖面积</span><span class="kv__v">{{ fmtArea(draftArea) }}</span></div>
               <div class="kv">
@@ -213,15 +283,16 @@ function submit() {
                 <span class="kv__v">{{ store.serviceOnline ? 'geoforge-service' : '本地演示高程' }}</span>
               </div>
             </div>
-            <p class="modal__note">创建后进入「范围与坐标系」页，可拖拽控制点精调四至，再提交地形下载。</p>
           </aside>
         </div>
 
         <footer class="modal__foot">
-          <span class="modal__created mono">WGS84 · XYZ MERCATOR</span>
+          <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+          <span v-else class="modal__created mono">WGS84 · XYZ MERCATOR</span>
           <div class="modal__foot-actions">
-            <button class="btn btn--ghost" @click="close">取消</button>
-            <button class="btn btn--primary" @click="submit">创建并设置范围</button>
+            <button class="btn btn--ghost" type="button" @click="close">取消</button>
+            <button class="btn" type="button" @click="submit('project')">不下载地形，直接进入项目</button>
+            <button class="btn btn--primary" type="button" @click="submit('setup')">创建并进入下载设置</button>
           </div>
         </footer>
       </div>
@@ -291,13 +362,20 @@ function submit() {
   grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
-.inline-toggle {
+.modal__download {
+  border: 1px solid rgba(148, 178, 208, 0.18);
+  margin: 0;
+  padding: 10px;
+  min-width: 0;
+}
+.modal__map-actions {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12.5px;
-  color: #9db0c6;
-  cursor: pointer;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.modal__map-actions button[aria-pressed="true"] {
+  border-color: #f2a33c;
+  color: #f2a33c;
 }
 .form-error {
   color: #f87171;
@@ -327,6 +405,8 @@ function submit() {
 }
 .modal__foot {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   padding: 14px 24px;
@@ -340,7 +420,9 @@ function submit() {
 }
 .modal__foot-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
+  margin-left: auto;
 }
 .modal :deep(.btn--primary) {
   background: #f2a33c;
@@ -351,7 +433,7 @@ function submit() {
   background: #ffb857;
   border-color: #ffb857;
 }
-@media (max-width: 1080px) {
+@media (max-width: 720px) {
   .modal__body {
     grid-template-columns: 1fr;
   }

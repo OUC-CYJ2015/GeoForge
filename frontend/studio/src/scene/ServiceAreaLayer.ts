@@ -8,11 +8,9 @@ type Ground = (x: number, z: number) => number
 /** Batch repeated site parts by material while keeping the block dimensions in metres. */
 export class SiteModel {
   private readonly cube = new THREE.BoxGeometry()
-  private readonly crown = new THREE.IcosahedronGeometry(1, 1)
   private readonly matrices = new Map<number, THREE.Matrix4[]>()
   private readonly surfaces = new Map<number, number[]>()
-  private readonly trees: THREE.Matrix4[] = []
-  private readonly resources: Array<THREE.BufferGeometry | THREE.Material | THREE.Texture> = [this.cube, this.crown]
+  private readonly resources: Array<THREE.BufferGeometry | THREE.Material | THREE.Texture> = [this.cube]
   private readonly pose = new THREE.Object3D()
 
   constructor(private readonly root: THREE.Group, private readonly ground: Ground) {}
@@ -29,12 +27,6 @@ export class SiteModel {
     this.pose.rotation.y = yaw
     this.pose.updateMatrix()
     return this.pose.matrix.clone()
-  }
-
-  tree(x: number, z: number, size: number) {
-    const y = this.ground(x, z)
-    this.box(x, y + size * 0.48, z, 0.22, size * 0.96, 0.22, 0x715644)
-    this.trees.push(this.matrix(x, y + size, z, size * 0.52, size * 0.6, size * 0.49, x))
   }
 
   surface(points: Point[], height: number, color: number) {
@@ -116,7 +108,6 @@ export class SiteModel {
       this.resources.push(material)
     }
     for (const [color, matrices] of this.matrices) batch(this.cube, color, matrices)
-    batch(this.crown, 0x557841, this.trees)
   }
 
   dispose() {
@@ -169,9 +160,6 @@ export class ServiceAreaLayer {
       const y = ground(x, z)
       model.box(x, y + 0.05, z, w, 0.10, d, 0xb4b09a)
       model.box(x, y + 0.09, z, w - 0.44, 0.09, d - 0.44, 0x82915d)
-      for (let offset = -w / 2 + 4; offset < w / 2 - 2; offset += 8) {
-        model.tree(x + offset, z + Math.sin(offset) * 2, 2.6 + 0.30 * Math.sin(offset * 2))
-      }
     }
     for (const path of layout.exterior) model.strip(path, layout.exteriorWidth, 0.13, asphalt)
     for (const path of layout.ramps) {
@@ -220,12 +208,6 @@ export class ServiceAreaLayer {
     }
     model.strip([[35, -64], [62, -64]], 4, 0.165, 0x777878)
     model.mark(48.5, -64, 27, 0.14, yellow)
-    for (const z of [-95, 96]) {
-      for (let x = -131; x < 132; x += 8) {
-        if (Math.abs(x) > 95 && Math.abs(x) < 118) continue
-        model.tree(x, z + Math.sin(x) * 2, 2.4 + Math.sin(x * 2) * 0.55)
-      }
-    }
     for (const z of layout.lights.z) {
       for (const x of layout.lights.x) {
         const y = ground(x, z)

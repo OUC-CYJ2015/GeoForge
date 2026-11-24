@@ -15,6 +15,7 @@ const props = withDefaults(
   defineProps<{
     extent: Extent
     interactive?: boolean
+    drawing?: boolean
     showHandles?: boolean
     compact?: boolean
     accent?: string
@@ -22,7 +23,10 @@ const props = withDefaults(
   { interactive: false, showHandles: true, compact: false, accent: '#f2a33c' },
 )
 
-const emit = defineEmits<{ (e: 'update:extent', v: Extent): void }>()
+const emit = defineEmits<{
+  (e: 'update:extent', v: Extent): void
+  (e: 'draw:extent', v: Extent): void
+}>()
 
 const host = ref<HTMLDivElement>()
 const canvas = ref<HTMLCanvasElement>()
@@ -44,11 +48,13 @@ let successes = 0
 
 type DragMode =
   | { kind: 'none' }
+  | { kind: 'draw'; start: ReturnType<typeof cursorToWorld> }
   | { kind: 'pan'; sx: number; sy: number; cx: number; cy: number }
   | { kind: 'move'; lon: number; lat: number; ext: Extent }
   | { kind: 'handle'; edge: string; ext: Extent }
 
 let drag: DragMode = { kind: 'none' }
+let drawnExtent: Extent | null = null
 let fitted = false
 
 function worldSize(z: number) {
@@ -137,8 +143,7 @@ function requestDraw() {
   })
 }
 
-function handlePositions() {
-  const ext = props.extent
+function handlePositions(ext = props.extent) {
   const z = Math.round(view.zoom)
   const scale = 2 ** (view.zoom - z)
   const left = view.cx - W / 2 / scale
@@ -235,7 +240,7 @@ function draw() {
   }
   ctx.stroke()
 
-  const { nw, ne, se, sw } = handlePositions()
+  const { nw, ne, se, sw } = handlePositions(drawnExtent ?? props.extent)
   const accent = props.accent
 
   // 范围框
@@ -267,7 +272,7 @@ function draw() {
   }
 
   // 控制点
-  if (props.showHandles && props.interactive) {
+  if (props.showHandles && props.interactive && !props.drawing) {
     const handles = handlePositions()
     const points = [handles.nw, handles.ne, handles.se, handles.sw, handles.n, handles.e, handles.s, handles.w]
     for (const p of points) {
@@ -346,8 +351,13 @@ function cursorToWorld(event: PointerEvent) {
 }
 
 function onPointerDown(event: PointerEvent) {
-  if (!props.interactive) return
+  if (!props.interactive || event.button !== 0 || !event.isPrimary) return
   const p = cursorToWorld(event)
+  if (props.drawing) {
+    drag = { kind: 'draw', start: p }
+    canvas.value?.setPointerCapture(event.pointerId)
+    return
+  }
   const handles = handlePositions()
   const points: Array<[string, { x: number; y: number }]> = [
     ['nw', handles.nw],
@@ -378,6 +388,17 @@ function onPointerDown(event: PointerEvent) {
 function onPointerMove(event: PointerEvent) {
   if (drag.kind === 'none') return
   const p = cursorToWorld(event)
+  if (drag.kind === 'draw') {
+    const start = drag.start
+    drawnExtent = {
+      west: clamp(Math.min(start.lon, p.lon), -180, 180),
+      east: clamp(Math.max(start.lon, p.lon), -180, 180),
+      south: clamp(Math.min(start.lat, p.lat), -85, 85),
+      north: clamp(Math.max(start.lat, p.lat), -85, 85),
+    }
+    requestDraw()
+    return
+  }
   if (drag.kind === 'pan') {
     const scale = 2 ** (view.zoom - Math.round(view.zoom))
     view.cx = drag.cx - (p.sx - drag.sx) / scale
@@ -407,13 +428,28 @@ function onPointerMove(event: PointerEvent) {
   emit('update:extent', ext)
 }
 
-function onPointerUp() {
+function cancelDrag() {
   drag = { kind: 'none' }
+  drawnExtent = null
+  requestDraw()
+}
+
+function onPointerUp(event: PointerEvent) {
+  if (!event.isPrimary) return
+  if (drag.kind === 'draw') {
+    const end = cursorToWorld(event)
+    if (Math.abs(end.sx - drag.start.sx) >= 4 && Math.abs(end.sy - drag.start.sy) >= 4) {
+      onPointerMove(event)
+      if (drawnExtent) emit('draw:extent', drawnExtent)
+    }
+  }
+  cancelDrag()
 }
 
 function onWheel(event: WheelEvent) {
   if (!props.interactive) return
   event.preventDefault()
+  if (drag.kind === 'draw') return
   const before = cursorToWorld(event as unknown as PointerEvent)
   const nextZoom = clamp(view.zoom - event.deltaY * 0.0022, 1.4, 15)
   const z = Math.round(nextZoom)
@@ -470,16 +506,18 @@ watch(
 )
 
 defineExpose({ fit })
+watch(() => props.drawing, cancelDrag)
 </script>
 
 <template>
-  <div ref="host" class="mapcanvas" :class="{ 'mapcanvas--compact': compact }">
+  <div ref="host" class="mapcanvas" :class="{ 'mapcanvas--compact': compact && !interactive }">
     <canvas
       ref="canvas"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
-      @pointercancel="onPointerUp"
+      @pointercancel="cancelDrag"
+      @lostpointercapture="cancelDrag"
       @wheel="onWheel"
     />
     <div v-if="offline" class="mapcanvas__badge">底图离线 · 仅经纬网</div>

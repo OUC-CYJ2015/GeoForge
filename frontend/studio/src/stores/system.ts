@@ -46,8 +46,8 @@ export const MODE_HOME_ROUTE: Record<ProductMode, string> = {
 
 /** 各系统允许访问的项目子路由 */
 export const MODE_PROJECT_ROUTES: Record<ProductMode, string[]> = {
-  newenergy: ['drawings', 'newenergy'],
-  highway: ['drawings', 'models', 'scene', 'simulation', 'safety'],
+  newenergy: ['setup', 'drawings', 'newenergy'],
+  highway: ['setup', 'drawings', 'models', 'scene', 'simulation', 'safety'],
 }
 
 function loadMode(): ProductMode {

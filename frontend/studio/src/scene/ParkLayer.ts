@@ -1,3 +1,4 @@
+import { detailedMeshes } from './DetailedBuildingMeshes'
 import * as THREE from 'three'
 import type { TerrainScene } from './TerrainScene'
 import type { ParkBuilding, ParkBuildingKind } from '@/lib/newenergy/park'
@@ -72,7 +73,7 @@ export class ParkLayer {
   private shadowMesh: THREE.Mesh | null = null
   private readonly entries = new Map<
     string,
-    { group: THREE.Group; mesh: THREE.Mesh; building: ParkBuilding; x: number; z: number; baseY: number }
+    { group: THREE.Group; building: ParkBuilding; x: number; z: number }
   >()
   private selectedId: string | null = null
   private selectionHelper: THREE.BoxHelper | null = null
@@ -104,7 +105,7 @@ export class ParkLayer {
 
   /** 可拾取对象（建筑主体体块） */
   get pickables(): THREE.Object3D[] {
-    return Array.from(this.entries.values()).map((entry) => entry.mesh)
+    return this.visible ? Array.from(this.entries.values(), entry => entry.group) : []
   }
 
   /** 建筑当前信息（含拖动后的实时位置） */
@@ -131,25 +132,10 @@ export class ParkLayer {
     if (buildingId) this.applySelection(buildingId)
   }
 
-  /** 拖动中的建筑位移（局部米制，屋面高度不变，提交后按地面高程重建） */
-  nudgeBuilding(buildingId: string, dx: number, dz: number) {
-    const entry = this.entries.get(buildingId)
-    if (!entry) return
-    entry.x += dx
-    entry.z += dz
-    entry.group.position.x += dx
-    entry.group.position.z += dz
-    if (entry.building.zoneId) {
-      this.roofTops[entry.building.zoneId] = entry.baseY + entry.building.heightM
-    }
-    this.rebuildShadows()
-    this.selectionHelper?.update()
-  }
-
   private applySelection(buildingId: string) {
     const entry = this.entries.get(buildingId)
     if (!entry) return
-    const helper = new THREE.BoxHelper(entry.mesh, 0xf2a33c)
+    const helper = new THREE.BoxHelper(entry.group, 0xf2a33c)
     helper.material.depthTest = false
     helper.material.transparent = true
     helper.renderOrder = 20
@@ -193,6 +179,15 @@ export class ParkLayer {
 
     for (const building of this.buildings) {
       const { x, z } = this.terrain.lonLatToLocal(building.center[0], building.center[1])
+      if (building.detail) {
+        const group = new THREE.Group()
+        detailedMeshes(building.detail, group, this.disposables)
+        group.userData.buildingId = building.id
+        this.buildingGroup.add(group)
+        this.entries.set(building.id, { group, building, x, z })
+        if (building.zoneId) this.roofTops[building.zoneId] = building.detail.baseY + building.heightM
+        continue
+      }
       const yaw = THREE.MathUtils.degToRad(-building.rotationDeg)
       const cos = Math.cos(yaw)
       const sin = Math.sin(yaw)
@@ -226,6 +221,7 @@ export class ParkLayer {
       this.disposables.push(frontMat, sideMat, roofMat, geometry)
 
       const group = new THREE.Group()
+      group.userData.buildingId = building.id
       group.position.set(x, baseY, z)
       group.rotation.y = yaw
 
@@ -286,7 +282,7 @@ export class ParkLayer {
       }
 
       this.buildingGroup.add(group)
-      this.entries.set(building.id, { group, mesh, building, x, z, baseY })
+      this.entries.set(building.id, { group, building, x, z })
     }
 
     this.root.visible = this.visible
@@ -312,7 +308,7 @@ export class ParkLayer {
       const cos = Math.cos(yaw)
       const sin = Math.sin(yaw)
       const t = building.heightM / this.sunDir.y
-      const base = [
+      const base = building.detail?.footprint ?? [
         [-building.widthM / 2, -building.depthM / 2],
         [building.widthM / 2, -building.depthM / 2],
         [building.widthM / 2, building.depthM / 2],
@@ -325,11 +321,11 @@ export class ParkLayer {
         return { x: px, z: pz, y: this.terrain.sampleGroundHeightLocal(px, pz) + 0.35 }
       })
 
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < base.length; i++) {
         const b0 = base[i]
-        const b1 = base[(i + 1) % 4]
+        const b1 = base[(i + 1) % base.length]
         const p0 = projected[i]
-        const p1 = projected[(i + 1) % 4]
+        const p1 = projected[(i + 1) % base.length]
         const y0 = this.terrain.sampleGroundHeightLocal(b0.x, b0.z) + 0.3
         const y1 = this.terrain.sampleGroundHeightLocal(b1.x, b1.z) + 0.3
         positions.push(b0.x, y0, b0.z, b1.x, y1, b1.z, p1.x, p1.y, p1.z)

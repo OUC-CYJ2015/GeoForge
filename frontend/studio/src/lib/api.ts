@@ -144,6 +144,7 @@ export async function createServiceProject(input: {
       demLevel: input.params.demLevel,
       includeImagery: input.params.includeImagery,
       imageLevel: input.params.imageLevel,
+      mapSource: input.params.mapSource,
       threads: input.params.threads,
       mesh: input.params.mesh,
     },

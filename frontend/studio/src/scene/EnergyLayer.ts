@@ -1,3 +1,4 @@
+import { createModuleModel, moduleSize } from './photovoltaic/ModuleModel'
 import { equipmentModel } from '@/lib/newenergy/equipment'
 import * as THREE from 'three'
 import { SiteModel } from './ServiceAreaLayer'
@@ -58,6 +59,7 @@ export class EnergyLayer {
   private readonly canopyTops = new Map<string, number>()
   private roofTops: Record<string, number> = {}
   private shadowMesh: THREE.Mesh | null = null
+  private pvModel?: ReturnType<typeof createModuleModel>
   private pvParts: THREE.InstancedMesh[] = []
   private readonly equipmentMeshes = new Map<THREE.Object3D, EnergyFacility[]>()
   private pvMesh: THREE.InstancedMesh | null = null
@@ -148,19 +150,6 @@ export class EnergyLayer {
     this.syncPvHighlight()
   }
 
-  /** 拖动建筑时同步平移该屋顶区域的光伏组件与区域面 */
-  nudgeZone(zoneId: string, dx: number, dz: number) {
-    this.pvFacilities.forEach((facility, index) => {
-      if (facility.zoneId === zoneId) this.translatePv(index, dx, dz)
-    })
-    for (const child of this.zoneGroup.children) {
-      if (child.userData.zoneId !== zoneId) continue
-      child.position.x += dx
-      child.position.z += dz
-    }
-    this.syncPvHighlight()
-  }
-
   private translatePv(index: number, dx: number, dz: number) {
     const matrix = new THREE.Matrix4()
     for (const mesh of this.pvParts) {
@@ -171,6 +160,15 @@ export class EnergyLayer {
       mesh.instanceMatrix.needsUpdate = true
       mesh.boundingSphere = null
     }
+  }
+
+  getPvElevation(facilityId: string) {
+    const index = this.pvFacilities.findIndex(facility => facility.id === facilityId)
+    if (index < 0 || !this.pvMesh) return undefined
+    const matrix = new THREE.Matrix4()
+    this.pvMesh.getMatrixAt(index, matrix)
+    const center = new THREE.Vector3().setFromMatrixPosition(matrix)
+    return this.pvMesh.localToWorld(center).y
   }
 
   private syncPvHighlight() {
@@ -368,25 +366,40 @@ export class EnergyLayer {
       }
       part.matrices.push(new THREE.Matrix4().multiplyMatrices(parent, transform.matrix))
     }
+    const moduleKeys = ['frame', 'module-back', 'module-cells']
     const render = (group: THREE.Group, facilities: EnergyFacility[]) => {
       if (!parts.size) return
       const geometry = new THREE.BoxGeometry(1, 1, 1)
       this.disposables.push(geometry)
       for (const [key, { color, matrices }] of parts) {
-        const material = new THREE.MeshBasicMaterial({ color })
-        const mesh = new THREE.InstancedMesh(geometry, material, matrices.length)
+        const modelIndex = group === this.pvGroup ? moduleKeys.indexOf(key) : -1
+        const modelPart = modelIndex < 0 ? undefined : this.pvModel?.lite[modelIndex]
+        const material = modelPart?.material ?? new THREE.MeshBasicMaterial({ color })
+        const mesh = new THREE.InstancedMesh(modelPart?.geometry ?? geometry, material, matrices.length)
+        if (group === this.pvGroup) facilities.forEach((facility,index) => {
+          if (facility.rooftop?.needsAdjustment) mesh.setColorAt(index,new THREE.Color(1.5,0.55,0.28))
+        })
         matrices.forEach((matrix, index) => mesh.setMatrixAt(index, matrix))
         mesh.instanceMatrix.needsUpdate = true
         group.add(mesh)
-        this.disposables.push(material)
+        if (!modelPart) this.disposables.push(material)
         if (group === this.pvGroup) this.pvParts.push(mesh)
-        if (key === 'frame' || key === 'body') this.equipmentMeshes.set(mesh, facilities)
+        if (modelPart || key === 'body') this.equipmentMeshes.set(mesh, facilities)
         if (key === 'frame') this.pvMesh = mesh
       }
       parts.clear()
     }
 
     this.pvFacilities = this.facilities.filter((facility) => facility.kind === 'pv')
+    if (this.pvFacilities.length && !this.pvModel) {
+      this.pvModel = createModuleModel(this.terrain.renderer.capabilities.getMaxAnisotropy(), false)
+      for (const { geometry } of this.pvModel.lite) {
+        geometry.translate(0, -moduleSize.height / 2, -moduleSize.thickness / 2)
+          .scale(1 / moduleSize.width, 1 / moduleSize.height, 1 / moduleSize.thickness)
+          .rotateX(-Math.PI / 2)
+      }
+    }
+    const portrait = new THREE.Matrix4().makeRotationY(Math.PI / 2)
     const pose = new THREE.Object3D()
     for (const facility of this.pvFacilities) {
       const { x, z } = this.terrain.lonLatToLocal(facility.lon, facility.lat)
@@ -397,19 +410,18 @@ export class EnergyLayer {
       const tilt = THREE.MathUtils.degToRad(facility.tiltDeg ?? 22)
       const yaw = THREE.MathUtils.degToRad(facility.rotationDeg)
       const clearance = model.mounting === 'ground' ? 0.9 : model.mounting === 'roof' ? 0.28 : 0.2
-      const elevation = clearance + Math.sin(tilt) * d / 2
+      const elevation = facility.rooftop?.elevation != null
+        ? facility.rooftop.elevation - base
+        : clearance + Math.sin(tilt) * d / 2
       pose.position.set(x, base + elevation, z)
       pose.rotation.set(tilt, -yaw, 0, 'YXZ')
       pose.updateMatrix()
-      box('frame', 0xa3b5c4, pose.matrix, 0, 0, 0, w, h, d)
-      box('glass', 0x20446d, pose.matrix, 0, h / 2, 0, w * 0.965, 0.012, d * 0.94)
-      for (let col = 0; col < 6; col++) {
-        for (const row of [-1, 1]) {
-          box(`cell-${col}-${row}`, row < 0 ? 0x315f8e : 0x386a9b, pose.matrix,
-            (col - 2.5) * w * 0.157, h / 2 + 0.007, row * d * 0.23, w * 0.15, 0.006, d * 0.445)
-        }
+      for (const key of moduleKeys) {
+        box(key, 0xffffff, pose.matrix, 0, 0, 0, w, h, d)
+        if (facility.roofMount?.portrait) parts.get(key)?.matrices.at(-1)?.multiply(portrait)
       }
-      pose.position.y = base
+      const supportBase = facility.rooftop?.surfaceElevation ?? base
+      pose.position.y = supportBase
       pose.rotation.x = 0
       pose.updateMatrix()
       const postWidth = model.mounting === 'ground' ? 0.09 : 0.055
@@ -421,9 +433,13 @@ export class EnergyLayer {
           const foot = model.mounting === 'ground'
             ? this.terrain.sampleGroundHeightLocal(x + u * Math.cos(yaw) - v * Math.sin(yaw), z + u * Math.sin(yaw) + v * Math.cos(yaw)) - base
             : 0
-          const height = Math.max(0.04, elevation - Math.sin(tilt) * supportDepth - foot)
+          const dx = u * Math.cos(yaw) - v * Math.sin(yaw)
+          const dz = u * Math.sin(yaw) + v * Math.cos(yaw)
+          const roofFoot = facility.rooftop?.surfaceElevation == null ? foot :
+            (facility.rooftop.slopeX ?? 0) * dx + (facility.rooftop.slopeZ ?? 0) * dz
+          const height = Math.max(0.04, base + elevation - supportBase - Math.sin(tilt) * supportDepth - roofFoot)
           box(`support-${side}-${end}`, 0x74838e, pose.matrix,
-            u, foot + height / 2, v, postWidth, height, postWidth)
+            u, roofFoot + height / 2, v, postWidth, height, postWidth)
         }
       }
     }
@@ -567,6 +583,7 @@ export class EnergyLayer {
     this.pvMesh = null
     for (const item of this.disposables) item.dispose()
     this.disposables = []
+    this.pvModel?.dispose()
     this.terrain.overlayRoot.remove(this.root)
   }
 }

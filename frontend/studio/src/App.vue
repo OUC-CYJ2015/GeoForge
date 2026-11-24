@@ -106,7 +106,7 @@ function newProject() {
       </div>
     </aside>
 
-    <main class="page" :class="{ 'page--full': isDashboard }">
+    <main class="page" :class="{ 'page--full': isDashboard || isInProject }">
       <router-view v-slot="{ Component }">
         <transition name="fade" mode="out-in" :duration="220">
           <component :is="Component" :key="$route.fullPath" />
