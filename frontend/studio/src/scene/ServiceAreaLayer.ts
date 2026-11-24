@@ -141,7 +141,7 @@ export function detailServiceHall(model: SiteModel, width: number, depth: number
 }
 
 export class ServiceAreaLayer {
-  private readonly root = new THREE.Group()
+  readonly root = new THREE.Group()
   private readonly model: SiteModel
 
   constructor(private readonly terrain: TerrainScene) {

@@ -487,6 +487,8 @@ export interface EnergyMetrics {
 
 /** 布局方案 */
 export interface EnergyScheme {
+  /** 方案独立保存的详细屋面组件坐标 */
+  shadowRoofLayout?: boolean
   id: string
   projectId: string
   name: string

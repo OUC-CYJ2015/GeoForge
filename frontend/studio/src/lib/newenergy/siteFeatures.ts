@@ -1,5 +1,6 @@
 import type { Point } from './siteDesign'
 import type { Control } from './siteRegistration'
+import type { CadLayerObject } from './cadLayers'
 
 export const categories = { building: '建筑', obstacle: '障碍物', parking: '车位' } as const
 export type Category = keyof typeof categories
@@ -13,6 +14,8 @@ export type SiteSource = {
   id: string; name: string; kind: 'satellite' | 'aerial' | 'survey' | 'cad'
   data?: string; epsg?: number; controls?: Control[]; residuals?: number[]; tolerance?: number
   verticalDatum?: string; preview?: string; bounds?: number[]; reference?: string
+  rasterKind?: 'dem' | 'dom'
+  cadObjects?: CadLayerObject[]
 }
 
 export function mapGeometry(geometry: Geometry, transform: (point: Point) => Point): Geometry {

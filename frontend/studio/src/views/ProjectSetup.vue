@@ -66,6 +66,7 @@ function resetFromProject() {
   draft.zone = p.zone
   draft.extent = { ...p.extent }
   draft.params = JSON.parse(JSON.stringify(p.params))
+  if (route.query.imagery === '1') draft.params.includeImagery = true
   draft.baseElevation = p.baseElevation
   draft.relief = p.relief
 }

@@ -317,6 +317,21 @@ export const useNewEnergyStore = defineStore('newEnergy', {
       return false
     },
 
+    saveShadowScheme(projectId: string, source: EnergyScheme, facilities: EnergyFacility[], metrics: EnergyScheme['metrics']) {
+      const record = this.records[projectId]
+      if (!record || record.activeSchemeId !== source.id) return false
+      const previous = record.schemes
+      const next: EnergyScheme = { ...source, id: `custom-shadow-${crypto.randomUUID()}`,
+        name: `${source.name} · 阴影优化`, strategy: '保持装机量，降低模拟时段的直射光遮挡',
+        shadowRoofLayout: true, facilities, metrics, createdAt: Date.now(), recommended: false }
+      record.schemes = [...previous, next]
+      record.activeSchemeId = next.id
+      if (this.persist(projectId)) return true
+      record.schemes = previous
+      record.activeSchemeId = source.id
+      return false
+    },
+
     deleteScheme(projectId: string, schemeId: string): boolean {
       const record = this.records[projectId]
       if (!record?.schemes.some((scheme) => scheme.id === schemeId)) return false

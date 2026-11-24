@@ -48,6 +48,7 @@ export function createTerrainMaterial(): THREE.ShaderMaterial {
       uniform float uUseSkyFog;
       uniform float uHasImagery;
       uniform float uUnlitImagery;
+      uniform float uPlanView;
       uniform float uShowContour;
       uniform float uContourInterval;
       uniform float uMinElev;
@@ -83,12 +84,12 @@ export function createTerrainMaterial(): THREE.ShaderMaterial {
 
         if (uHasImagery > 0.5) {
           vec3 imagery = texture2D(uImagery, vUv).rgb;
-          if (uUnlitImagery > 0.5) {
+          if (uUnlitImagery > 0.5 && uPlanView < 0.5) {
             gl_FragColor = vec4(imagery, uOpacity);
             #include <colorspace_fragment>
             return;
           }
-          col = mix(col, imagery, 0.88);
+          col = uPlanView > 0.5 ? imagery : mix(col, imagery, 0.88);
         }
 
         // 微纹理：让平面不至于「塑料感」
@@ -107,6 +108,12 @@ export function createTerrainMaterial(): THREE.ShaderMaterial {
           float contour = clamp(max(a, a5), 0.0, 1.0);
           // 叠卫星影像时减弱等高线，避免「照片上画线」的脏感
           col = mix(col, vec3(0.03, 0.05, 0.07), contour * (1.0 - 0.55 * uHasImagery));
+        }
+
+        if (uPlanView > 0.5) {
+          gl_FragColor = vec4(col, uOpacity);
+          #include <colorspace_fragment>
+          return;
         }
 
         // 光照：直射（受地形自阴影调制） + 天光 + 背光侧的冷色补光
@@ -145,6 +152,7 @@ export function createTerrainMaterial(): THREE.ShaderMaterial {
       uUseSkyFog: { value: 0 },
       uHasImagery: { value: 0 },
       uUnlitImagery: { value: 0 },
+      uPlanView: { value: 0 },
       uShowContour: { value: 1 },
       uContourInterval: { value: 50 },
       uMinElev: { value: 0 },

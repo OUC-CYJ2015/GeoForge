@@ -3,32 +3,39 @@ import { computed, ref } from 'vue'
 
 const props = defineProps<{ heading: number; interactive: boolean }>()
 const emit = defineEmits<{ turn: [heading: number, animate: boolean] }>()
-const directions = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 const bearing = (angle: number) => ((angle % 360) + 360) % 360
 const angleText = computed(() => bearing(Math.round(props.heading)) + '°')
-const ticks = computed(() => {
-  const start = Math.floor((props.heading - 105) / 5) * 5
-  return Array.from({ length: 44 }, (_, index) => {
-    const angle = start + index * 5
-    const degrees = bearing(angle)
-    return { angle, degrees, left: 50 + (angle - props.heading) / 2, label: degrees % 45 === 0 ? directions[degrees / 45] : '' }
-  })
+const ticks = Array.from({ length: 72 }, (_, index) => index * 5)
+const directions = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'].map((label, index) => {
+  const angle = index * Math.PI / 4
+  return { label, degrees: index * 45, x: 50 + 35 * Math.sin(angle), y: 50 - 35 * Math.cos(angle) }
 })
+
 const dragging = ref(false)
-let gesture: { id: number; x: number; heading: number; width: number } | undefined
+let gesture: { id: number; x: number; y: number; angle: number; heading: number } | undefined
+
+function pointerAngle(event: PointerEvent) {
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const x = event.clientX - box.left - box.width / 2
+  const y = event.clientY - box.top - box.height / 2
+  return Math.hypot(x, y) < 10 ? undefined : Math.atan2(x, -y) * 180 / Math.PI
+}
 
 function begin(event: PointerEvent) {
   if (!props.interactive || event.button !== 0) return
-  gesture = { id: event.pointerId, x: event.clientX, heading: props.heading, width: (event.currentTarget as HTMLElement).clientWidth }
+  const angle = pointerAngle(event)
+  if (angle === undefined) return
+  gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, angle, heading: props.heading }
 }
 
 function move(event: PointerEvent) {
   if (!gesture || gesture.id !== event.pointerId) return
-  const dx = event.clientX - gesture.x
-  if (!dragging.value && Math.abs(dx) < 4) return
+  if (!dragging.value && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < 4) return
+  const angle = pointerAngle(event)
+  if (angle === undefined) return
   if (!dragging.value) (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   dragging.value = true
-  emit('turn', bearing(gesture.heading - 200 * dx / gesture.width), false)
+  emit('turn', bearing(gesture.heading + angle - gesture.angle), false)
 }
 
 function end() {
@@ -37,29 +44,34 @@ function end() {
 }
 
 function select(degrees: number) {
-  if (props.interactive) emit('turn', degrees, true)
+  if (props.interactive) emit('turn', bearing(degrees), true)
 }
 </script>
 
 <template>
-  <div class="heading-compass" :class="{ 'is-interactive': interactive, 'is-dragging': dragging }">
-    <span class="heading-compass__icon" aria-hidden="true">✧</span>
-    <div class="heading-compass__track" role="group" aria-label="相机方位" :tabindex="interactive ? 0 : undefined"
-      @pointerdown="begin" @pointermove="move" @pointerup="end" @pointercancel="end" @lostpointercapture="end"
-      @pointerleave="!dragging && end()"
-      @keydown.left.prevent="select(heading - 15)" @keydown.right.prevent="select(heading + 15)" @keydown.home.prevent="select(0)">
-      <div v-for="tick in ticks" :key="tick.angle" class="heading-compass__tick"
-        :class="{ 'is-major': tick.degrees % 15 === 0, 'is-north': tick.degrees === 0 }"
-        :style="{ left: tick.left + '%' }">
-        <button v-if="tick.label && interactive" type="button" :aria-label="tick.label + ' ' + tick.degrees + '°'"
-          :tabindex="tick.left > 0 && tick.left < 100 ? 0 : -1" @click="select(tick.degrees)">
-          {{ tick.label }}
-        </button>
-        <span v-else-if="tick.label">{{ tick.label }}</span>
-        <small v-if="tick.degrees % 15 === 0">{{ tick.degrees }}°</small>
-      </div>
-      <span class="heading-compass__index" aria-hidden="true"></span>
-    </div>
+  <div class="heading-compass" :class="{ 'is-interactive': interactive, 'is-dragging': dragging }" role="group"
+    aria-label="指北针" :tabindex="interactive ? 0 : undefined"
+    @pointerdown="begin" @pointermove="move" @pointerup="end" @pointercancel="end" @lostpointercapture="end"
+    @pointerleave="!dragging && end()"
+    @keydown.left.prevent="select(heading - 15)" @keydown.right.prevent="select(heading + 15)" @keydown.home.prevent="select(0)">
+    <svg class="heading-compass__dial" viewBox="0 0 100 100" aria-hidden="true">
+      <circle cx="50" cy="50" r="48" class="compass-rim" />
+      <circle cx="50" cy="50" r="22" class="compass-inner" />
+      <line v-for="degrees in ticks" :key="degrees" x1="50" y1="4" x2="50" :y2="degrees % 15 === 0 ? 9 : 6"
+        :transform="'rotate(' + degrees + ' 50 50)'" :class="{ 'is-north': degrees === 0 }" />
+      <g :transform="'rotate(' + heading + ' 50 50)'">
+        <path class="compass-tip" d="M50 30 44 51 50 48 56 51Z" />
+        <path class="compass-tail" d="M50 70 44 51 50 54 56 51Z" />
+      </g>
+      <circle cx="50" cy="50" r="2.5" class="compass-pin" />
+    </svg>
+    <template v-for="direction in directions" :key="direction.degrees">
+      <button v-if="interactive" type="button" class="heading-compass__direction" :class="{ 'is-north': direction.degrees === 0 }"
+        :style="{ left: direction.x + '%', top: direction.y + '%' }" :aria-label="direction.label + ' ' + direction.degrees + '°'"
+        @click="select(direction.degrees)">{{ direction.label }}</button>
+      <span v-else class="heading-compass__direction" :class="{ 'is-north': direction.degrees === 0 }"
+        :style="{ left: direction.x + '%', top: direction.y + '%' }">{{ direction.label }}</span>
+    </template>
     <output class="heading-compass__angle" aria-label="当前方位">{{ angleText }}</output>
   </div>
 </template>
@@ -67,70 +79,54 @@ function select(degrees: number) {
 <style scoped>
 .heading-compass {
   position: relative;
-  display: flex;
-  align-items: center;
-  width: min(320px, 100%);
-  height: 52px;
-  background: #101820;
-  border: 1px solid #364554;
-  border-radius: 5px;
-  color: #edf5fa;
+  width: 106px;
+  height: 106px;
+  color: #344553;
   user-select: none;
-}
-.heading-compass__icon { flex: none; width: 34px; text-align: center; font-size: 24px; color: #b9cedc; }
-.heading-compass__track {
-  position: relative;
-  flex: 1;
-  height: 100%;
-  overflow: hidden;
   touch-action: none;
-  border-left: 1px solid #364554;
 }
-.is-interactive .heading-compass__track { cursor: grab; }
-.is-dragging .heading-compass__track, .is-dragging button { cursor: grabbing; }
-.heading-compass__tick {
-  position: absolute;
-  top: 34px;
-  width: 1px;
-  height: 4px;
-  background: #688294;
+.is-interactive { cursor: grab; }
+.is-dragging, .is-dragging button { cursor: grabbing; }
+.heading-compass__dial {
+  display: block;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 2px 5px #0005);
   pointer-events: none;
 }
-.heading-compass__tick.is-major { height: 8px; }
-.heading-compass__tick.is-north { color: #ffcc78; background: currentColor; }
-.heading-compass__tick button, .heading-compass__tick span, .heading-compass__tick small {
+.compass-rim { fill: #f4f7f8; stroke: #c6cfd5; }
+.compass-inner { fill: #fff; stroke: #d1d8dd; }
+.heading-compass__dial line { stroke: #87949e; stroke-width: .85; }
+.heading-compass__dial line.is-north { stroke: #d12b38; stroke-width: 2; }
+.compass-tip { fill: #dc3644; }
+.compass-tail { fill: #92a0aa; }
+.compass-pin { fill: #415461; stroke: #fff; }
+.heading-compass__direction {
   position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  white-space: nowrap;
-}
-.heading-compass__tick button, .heading-compass__tick span { bottom: 6px; font: 700 12px var(--font-mono); }
-.heading-compass__tick button {
-  pointer-events: auto;
-  padding: 2px 4px;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 2px;
   border: 0;
+  border-radius: 3px;
   background: transparent;
   color: inherit;
-  cursor: pointer;
+  font: 700 8px/1 var(--font-mono);
 }
-.heading-compass__tick button:hover, .heading-compass__tick button:focus-visible { background: #293947; }
-.heading-compass__tick small { top: 8px; color: inherit; font: 8px var(--font-mono); }
-.heading-compass__index {
-  position: absolute;
-  left: 50%;
-  top: 2px;
-  transform: translateX(-50%);
-  border: 4px solid transparent;
-  border-top-color: #b9e5ff;
-  pointer-events: none;
-}
+.heading-compass__direction.is-north { color: #ae1425; font-size: 10px; }
+button.heading-compass__direction { cursor: pointer; }
+button.heading-compass__direction:hover, button.heading-compass__direction:focus-visible { background: #dce6ed; }
 .heading-compass__angle {
   position: absolute;
   top: calc(100% + 4px);
-  right: 0;
+  left: 50%;
+  transform: translateX(-50%);
   padding: 3px 7px;
-  background: #101820;
   border-radius: 4px;
+  background: #101820;
+  color: #edf5fa;
   font: 12px var(--font-mono);
   opacity: 0;
   pointer-events: none;

@@ -78,6 +78,11 @@ export class SunClock {
     )
   }
 
+  directionAtLocalSolarTime(timestamp: number) {
+    const date = new Date(timestamp - this.lonDeg * 240000)
+    return getSunDirectionECEF(date, new Vector3(), this.frame.origin).transformDirection(this.frame.ecefToWorld)
+  }
+
   /** 时间推进（秒），用于「时间流动」动画 */
   advance(deltaSeconds: number, speed: number) {
     this.setDate(this.dayOfYear, this.timeOfDay + deltaSeconds * speed)

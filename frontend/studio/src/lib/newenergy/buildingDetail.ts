@@ -153,7 +153,7 @@ export function parapetOutline(building: DetailedBuilding, wall: Parapet) {
   const dx = -(b.z-a.z)*d, dz = (b.x-a.x)*d
   return [a,b,{x:b.x+dx,z:b.z+dz},{x:a.x+dx,z:a.z+dz}]
 }
-function separation(a: PlanPoint[], b: PlanPoint[]) {
+export function separation(a: PlanPoint[], b: PlanPoint[]) {
   let space = Infinity
   for (const [p, q] of edges(a)) for (const [r, s] of edges(b)) {
     if (intersection(p, q, r, s)) return 0

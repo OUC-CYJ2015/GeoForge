@@ -57,7 +57,7 @@ function makeFacadeTexture(style: BuildingStyle, repeatX: number, repeatY: numbe
 export class ParkLayer {
   private readonly terrain: TerrainScene
   private readonly root = new THREE.Group()
-  private readonly buildingGroup = new THREE.Group()
+  readonly buildingGroup = new THREE.Group()
   private readonly shadowGroup = new THREE.Group()
   private readonly hemi: THREE.HemisphereLight
   private readonly sunLight: THREE.DirectionalLight

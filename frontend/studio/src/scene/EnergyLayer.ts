@@ -1,6 +1,7 @@
 import { createModuleModel, moduleSize } from './photovoltaic/ModuleModel'
 import { equipmentModel } from '@/lib/newenergy/equipment'
 import * as THREE from 'three'
+import { shadowColors } from '@/lib/newenergy/pvShadow'
 import { SiteModel } from './ServiceAreaLayer'
 import { SERVICE_AREA_CANOPY_HEIGHT, SERVICE_AREA_LAYERS, SERVICE_AREA_STALLS, SERVICE_AREA_STALL_WIDTH } from '@/lib/newenergy/serviceArea'
 import type { TerrainScene } from './TerrainScene'
@@ -55,6 +56,7 @@ export class EnergyLayer {
     halfD: number
     base: number
   }> = []
+  private planView = false
   /** 屋顶候选区域 → 屋面高程（由园区建筑图层计算） */
   private readonly canopyTops = new Map<string, number>()
   private roofTops: Record<string, number> = {}
@@ -63,6 +65,7 @@ export class EnergyLayer {
   private pvParts: THREE.InstancedMesh[] = []
   private readonly equipmentMeshes = new Map<THREE.Object3D, EnergyFacility[]>()
   private pvMesh: THREE.InstancedMesh | null = null
+  private shadowHeatmap: THREE.InstancedMesh | null = null
   private selectedPvId: string | null = null
   private pvHighlight: THREE.LineSegments | null = null
 
@@ -88,6 +91,11 @@ export class EnergyLayer {
     this.applyVisibility()
   }
 
+  setPlanView(on: boolean) {
+    this.planView = on
+    this.applyVisibility()
+  }
+
   /** 设置屋顶高程表，使屋顶光伏与阴影落在建筑屋面上 */
   setRoofTops(roofTops: Record<string, number>) {
     this.roofTops = { ...roofTops }
@@ -99,11 +107,11 @@ export class EnergyLayer {
   }
 
   private applyVisibility() {
-    this.zoneGroup.visible = this.visibility.zones
-    this.pvGroup.visible = this.visibility.pv
-    this.storageGroup.visible = this.visibility.storage
-    this.chargerGroup.visible = this.visibility.charger
-    this.shadowGroup.visible = this.visibility.shadows
+    this.zoneGroup.visible = !this.planView && this.visibility.zones
+    this.pvGroup.visible = !this.planView && this.visibility.pv
+    this.storageGroup.visible = !this.planView && this.visibility.storage
+    this.chargerGroup.visible = !this.planView && this.visibility.charger
+    this.shadowGroup.visible = !this.planView && this.visibility.shadows
     if (this.pvHighlight) {
       this.pvHighlight.visible = this.visibility.pv && !!this.selectedPvId
     }
@@ -336,7 +344,62 @@ export class EnergyLayer {
     model.finish()
   }
 
+  get shadowObstacles() {
+    return [this.siteGroup, this.storageGroup, this.chargerGroup]
+  }
+
+  shadowPanels(facilities: EnergyFacility[]) {
+    const kinds = new Map(this.zones.map(zone => [zone.id, zone.kind]))
+    const pose = new THREE.Object3D()
+    const portrait = new THREE.Matrix4().makeRotationY(Math.PI / 2)
+    return facilities.filter(item => item.kind === 'pv').map(facility => {
+      const { x, z } = this.terrain.lonLatToLocal(facility.lon, facility.lat)
+      const model = equipmentModel(facility, kinds.get(facility.zoneId))
+      const base = this.roofTops[facility.zoneId] ?? this.canopyTops.get(facility.zoneId) ??
+        this.terrain.sampleGroundHeightLocal(x, z)
+      const tilt = THREE.MathUtils.degToRad(facility.tiltDeg ?? 22)
+      const clearance = model.mounting === 'ground' ? 0.9 : model.mounting === 'roof' ? 0.28 : 0.2
+      pose.position.set(x, facility.rooftop?.elevation ?? (base + clearance + Math.sin(tilt) * model.depthM / 2), z)
+      pose.rotation.set(tilt, -THREE.MathUtils.degToRad(facility.rotationDeg), 0, 'YXZ')
+      pose.scale.set(model.widthM, model.heightM, model.depthM)
+      pose.updateMatrix()
+      if (facility.roofMount?.portrait) pose.matrix.multiply(portrait)
+      return { id: facility.id, matrix: pose.matrix.toArray() }
+    })
+  }
+
+  setShadowHeatmap(scores?: Record<string, number>, facilities = this.pvFacilities) {
+    if (this.shadowHeatmap) {
+      this.shadowHeatmap.removeFromParent()
+      this.shadowHeatmap.geometry.dispose()
+      ;(this.shadowHeatmap.material as THREE.Material).dispose()
+      this.shadowHeatmap.dispose()
+      this.shadowHeatmap = null
+    }
+    if (!scores) return
+    const panels = this.shadowPanels(facilities).filter(panel => scores[panel.id] != null)
+    if (!panels.length) return
+    const geometry = new THREE.PlaneGeometry(1, 1)
+    geometry.rotateX(-Math.PI / 2).translate(0, 0.53, 0)
+    const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, toneMapped: false,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+    const mesh = new THREE.InstancedMesh(geometry, material, panels.length)
+    const palette = shadowColors.map(color => new THREE.Color(color))
+    const matrix = new THREE.Matrix4()
+    const color = new THREE.Color()
+    panels.forEach((panel, index) => {
+      const level = THREE.MathUtils.clamp(scores[panel.id], 0, 1) * (palette.length - 1)
+      const lower = Math.min(Math.floor(level), palette.length - 2)
+      color.copy(palette[lower]).lerp(palette[lower + 1], level - lower)
+      mesh.setColorAt(index, color)
+      mesh.setMatrixAt(index, matrix.fromArray(panel.matrix))
+    })
+    this.shadowHeatmap = mesh
+    this.pvGroup.add(mesh)
+  }
+
   private rebuildFacilities() {
+    this.setShadowHeatmap()
     for (const mesh of [...this.pvGroup.children, ...this.storageGroup.children, ...this.chargerGroup.children]) {
       if (mesh instanceof THREE.InstancedMesh) mesh.dispose()
     }
@@ -559,6 +622,7 @@ export class EnergyLayer {
   }
 
   dispose() {
+    this.setShadowHeatmap()
     for (const item of this.zoneDisposables) item.dispose()
     for (const mesh of [...this.pvGroup.children, ...this.storageGroup.children, ...this.chargerGroup.children]) {
       if (mesh instanceof THREE.InstancedMesh) mesh.dispose()

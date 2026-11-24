@@ -17,6 +17,7 @@ const selectedLevel = ref('')
 const error = ref('')
 const selectedPanel = ref('')
 const selectedObject = ref('')
+const title = computed(() => props.componentsOnly ? '光伏组件' : props.newBuilding ? '新建建筑' : '建筑深化')
 const onlyAffected = ref(false)
 const panelQuery = ref('')
 const matchingPanels = computed(() => props.panels.filter(p=>
@@ -152,8 +153,13 @@ const facadeLabels: Record<Facade,string> = { wall:'实墙',windows:'带窗墙�
 </script>
 
 <template>
-  <aside class="building-editor" :aria-label="componentsOnly ? '光伏组件' : '建筑深化'">
-    <header><strong>{{ componentsOnly ? '光伏组件' : '建筑深化' }}</strong><button type="button" @click="emit('close')">关闭</button></header>
+  <aside class="building-editor" :aria-label="title">
+    <header>
+      <h2>{{ title }}</h2>
+      <button class="close" type="button" aria-label="关闭" title="关闭" @click="emit('close')">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+      </button>
+    </header>
     <p>按住 Shift 拖动底图，滚轮缩放。</p>
     <template v-if="!componentsOnly && newBuilding">
     <label>名称 <input v-model.trim="draft.name" /></label>
@@ -166,8 +172,10 @@ const facadeLabels: Record<Facade,string> = { wall:'实墙',windows:'带窗墙�
     <strong v-else>{{ draft.name }}</strong>
     <template v-if="!componentsOnly && !draft.footprint.length">
       <p>在底图上依次点击建筑轮廓顶点。</p>
-      <button type="button" @click="pending.pop()">撤销顶点</button>
-      <button type="button" @click="finish">闭合轮廓</button>
+      <div class="actions">
+        <button type="button" @click="pending.pop()">撤销顶点</button>
+        <button type="button" @click="finish">闭合轮廓</button>
+      </div>
     </template>
     <template v-else>
       <section v-if="!componentsOnly">
@@ -211,8 +219,10 @@ const facadeLabels: Record<Facade,string> = { wall:'实墙',windows:'带窗墙�
         </template>
         <template v-if="mode === 'vent' || mode === 'obstacle'">
           <p>在同一屋面上绘制附属物轮廓。</p>
-          <button type="button" @click="pending.pop()">撤销顶点</button>
-          <button type="button" @click="finish">闭合轮廓</button>
+          <div class="actions">
+            <button type="button" @click="pending.pop()">撤销顶点</button>
+            <button type="button" @click="finish">闭合轮廓</button>
+          </div>
         </template>
         <div v-for="(line,i) in draft.lines" :key="i" class="detail">
           <span>{{ line.kind === 'ridge' ? '屋脊' : '分区线' }} {{ i+1 }}</span>
@@ -285,18 +295,40 @@ const facadeLabels: Record<Facade,string> = { wall:'实墙',windows:'带窗墙�
 </template>
 
 <style scoped>
-.building-editor { position:absolute; z-index:24; top:88px; right:18px; width:min(350px,calc(100% - 36px)); max-height:calc(100% - 145px); overflow:auto; padding:14px; color:var(--text,#e5edf2); background:#101b24f5; border:1px solid #334651; border-radius:8px; font-size:12px; }
-header, footer, .detail { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-header { margin-bottom:10px; font-size:15px; }
-section { border-top:1px solid #334651; padding:8px 0; margin-top:8px; }
-h3,p { margin:4px 0 8px; }
-label { display:flex; align-items:center; gap:6px; margin:4px 0; }
-input,select,button { color:inherit; background:#182833; border:1px solid #405562; border-radius:4px; padding:4px 7px; font:inherit; }
-input[type=number] { width:64px; }
-select { min-width:0; max-width:245px; }
-.fields,.actions { display:flex; flex-wrap:wrap; gap:5px; }
+.building-editor {
+  position:absolute; z-index:24; top:88px; right:18px;
+  box-sizing:border-box; width:min(350px,calc(100% - 36px)); max-height:calc(100% - 145px);
+  overflow:auto; padding:16px; color:var(--text,#e5edf2); background:#101b24f5;
+  border:1px solid #334651; border-radius:8px; font-size:13px; line-height:1.5;
+  display:grid; align-content:start; gap:14px;
+}
+header, .detail { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+header, footer, section { border-color:#334651; border-style:solid; border-width:0; }
+header { border-bottom-width:1px; padding-bottom:10px; }
+footer, section { border-top-width:1px; padding-top:14px; }
+section { display:grid; gap:12px; }
+h2,h3,p { margin:0; }
+h2 { font-size:16px; }
+h3 { font-size:14px; }
+label { display:grid; gap:5px; min-width:0; }
+label:has(input[type=checkbox]) { display:flex; align-items:center; }
+input,select,button { color:inherit; background:#182833; border:1px solid #405562; border-radius:5px; padding:6px 9px; font:inherit; min-height:34px; }
+input:not([type=checkbox]),select { box-sizing:border-box; width:100%; min-width:0; }
+input[type=checkbox] { min-height:0; }
+.fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(92px,100%),1fr)); gap:10px; }
+.detail { flex-wrap:wrap; border-top:1px solid #334651; padding-top:10px; }
+.detail > span { flex:1 0 100%; }
+.detail > label { flex:1 1 75px; }
+.detail > button { align-self:end; }
+.actions { display:flex; flex-wrap:wrap; gap:8px; }
+details[open] > summary { margin-bottom:10px; }
 button { cursor:pointer; }
-button[aria-pressed=true],footer button { border-color:var(--accent,#54c5a4); }
+button[aria-pressed=true] { border-color:var(--accent,#54c5a4); }
+footer button { width:100%; border-color:var(--accent,#54c5a4); background:#173a37; }
+.close { display:grid; place-items:center; flex:none; width:34px; padding:0; background:transparent; border-color:transparent; }
+.close:hover { background:#182833; border-color:#405562; }
+.close svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; }
+input:focus-visible,select:focus-visible,button:focus-visible { outline:2px solid var(--accent,#54c5a4); outline-offset:2px; }
 button:disabled { cursor:default; opacity:.5; }
 [role=alert] { color:#ffb37c; }
 </style>

@@ -4,15 +4,17 @@ import type { TerrainScene } from '@/scene/TerrainScene'
 import { SiteDesignLayer } from '@/scene/SiteDesignLayer'
 import type { EnergyZone, Extent, Project } from '@/types'
 import { authHeaders } from '@/lib/api'
+import { centralMeridian, crsById } from '@/lib/crs'
+import { cadLayers, definedCadLayer, placeCadObject, type CadLayerObject } from '@/lib/newenergy/cadLayers'
 import { yangchenghuRoofCandidates } from '@/lib/newenergy/yangchenghuRoofs'
 import { SERVICE_AREA_CENTER, SERVICE_AREA_ID, SERVICE_AREA_SIZE_KM } from '@/lib/newenergy/serviceArea'
-import { area, assignCircuits, defaultInverter, defaultModule, discontinuousRoofs, electricalLimits, fits, layoutRoof,
+import { area, defaultInverter, defaultModule, discontinuousRoofs, fits,
   planeFromPoints, splitRoof, validRing, type Circuit, type Panel, type Point, type Point3, type RoofFace } from '@/lib/newenergy/siteDesign'
 import { affine, cadRings, perspective, registerControls, similarity, type CadEntity, type Control } from '@/lib/newenergy/siteRegistration'
 import { categories, featureCollection, importSurvey, mapGeometry, type Category, type Geometry, type SiteFeature, type SiteSource } from '@/lib/newenergy/siteFeatures'
 
-const props = defineProps<{ project: Project; legacyZones: EnergyZone[]; workspace: 'survey' | 'design'; workspaceRequest: number; editing: boolean; panTool?: boolean; plan: boolean; imageryOn: boolean; scene: TerrainScene | null; bounds?: Extent; planShapes?: { id: string; name: string; kind: string; ring: Point[] }[] }>()
-const emit = defineEmits<{ published: [Design['publishedFeatures']]; openMicrogrid: [] }>()
+const props = defineProps<{ project: Project; legacyZones: EnergyZone[]; workspace: 'survey' | 'aerial' | 'cad'; workspaceRequest: number; editing: boolean; panTool?: boolean; plan: boolean; imageryOn: boolean; scene: TerrainScene | null; bounds?: Extent; planShapes?: { id: string; name: string; kind: string; ring: Point[] }[] }>()
+const emit = defineEmits<{ published: [Design['publishedFeatures']] }>()
 type Source = { name: string; data: string; controls: Control[]; kind: 'dxf' | 'photo'; scale?: number; epsg?: number; affine?: boolean }
 const roofObjects = computed(() => props.planShapes?.filter(shape => shape.kind.startsWith('roof-')))
 const baseShapes = computed(() => props.planShapes?.filter(shape => !shape.kind.startsWith('roof-')))
@@ -36,17 +38,10 @@ type Design = ReturnType<typeof initial>
 const design = ref(initial())
 const sheet = ref<SVGSVGElement>()
 const selected = ref('')
-const selectedCircuit = ref('')
-const movingPanel = ref('')
 const splitting = ref(false)
 const splitVertex = ref<number>()
-const highlight = computed(() => {
-  if (selectedCircuit.value !== 'unassigned') return new Set(design.value.circuits.find(({ id }) => id === selectedCircuit.value)?.panelIds ?? [])
-  const assigned = new Set(design.value.circuits.flatMap(({ panelIds }) => panelIds))
-  return new Set(design.value.panels.filter(({ id }) => !assigned.has(id)).map(({ id }) => id))
-})
 const draft = ref<Point[]>([])
-const mode = ref<'roof' | 'hole' | 'measure' | 'select' | 'locate' | 'bounds' | 'feature' | 'carport' | 'charger'>('roof')
+const mode = ref<'roof' | 'hole' | 'measure' | 'select' | 'locate' | 'bounds' | 'feature'>('roof')
 const featureCategory = ref<Category>('building')
 const selectedFeature = ref('')
 const feature = computed(() => design.value.features.find(({ id }) => id === selectedFeature.value))
@@ -54,6 +49,10 @@ const featureRing = computed(() => feature.value?.geometry.type === 'Polygon' ? 
 let featureVertex: number | undefined
 const featureSource = ref('')
 const imageKind = ref<'satellite' | 'aerial'>('aerial')
+const rasterKind = ref<'dem' | 'dom'>('dom')
+const rasterEpsg = ref<number | ''>('')
+const projectCrs = computed(() => crsById(props.project.crs))
+const mapSources = computed(() => design.value.siteSources.filter(source => source.kind === 'aerial' && source.bounds))
 const tolerance = ref(1)
 const quality = ref<number[]>([])
 const sourcePanel = ref(false)
@@ -88,21 +87,21 @@ const busy = ref(false)
 const loaded = ref(false)
 const site = ref({ center: [...props.project.center] as Point, span: initialSpan })
 const detailView = ref<{ center: Point; span: number }>()
-const tab = ref<'site' | 'layout' | 'electrical' | 'carport'>('site')
 watch(() => props.editing, editing => {
   if (!editing) settingsOpen.value = false
 })
 watch(() => props.workspaceRequest, () => {
-  selectTab(props.workspace === 'survey' ? 'site' : 'layout')
-  sourcePanel.value = props.workspace === 'survey'
+  const workspace = props.workspace
+  resetDrawing()
+  sourcePanel.value = true
+  if (workspace !== 'survey') featureSource.value = workspace === 'aerial' ? mapSources.value.at(-1)?.id ?? '' : ''
+  if (workspace === 'survey' && raster.value?.rasterKind === 'dem') featureSource.value = ''
   settingsOpen.value = true
 })
 
-function selectTab(next: typeof tab.value) {
-  tab.value = next
+function resetDrawing() {
   mode.value = 'select'
   draft.value = []
-  movingPanel.value = ''
   photoControl.value = undefined
   splitting.value = false
   splitVertex.value = undefined
@@ -113,12 +112,42 @@ const cad = ref<CadEntity[]>([])
 const cadEpsg = ref<number | ''>('')
 const appliedEpsg = ref<number>()
 const cadOverlay = ref<Point[][]>([])
+const cadPosition = ref<'origin' | 'shared' | 'control'>('origin')
+const cadPlacement = ref<{ objects: CadLayerObject[]; controls: Control[]; epsg?: number; residuals: number[] }>()
+const cadInventory = computed(() => {
+  const counts = new Map<string, number>()
+  const ignored = new Set<string>()
+  for (const { layer } of cad.value) {
+    const code = definedCadLayer(layer)
+    if (code) counts.set(code, (counts.get(code) ?? 0) + 1)
+    else ignored.add(layer)
+  }
+  return { counts, ignored: [...ignored].sort() }
+})
+const importedCadObjects = computed(() => design.value.siteSources.flatMap(source => source.cadObjects ?? []))
 const layer = ref('')
 const layerRole = ref<'roof' | 'hole'>('roof')
 const units = ref(1)
-const zOffset = ref<number | null>(null)
+const zOffset = ref<number | '' | null>(null)
 const importKind = ref<'dxf' | 'photo' | ''>('')
+const showCadImport = computed(() => props.workspace === 'survey' || props.workspace === 'cad')
+const visibleSources = computed(() => design.value.siteSources.filter(source =>
+  source.rasterKind !== 'dem' && (props.workspace === 'survey' || source.kind === props.workspace)))
+const workspaceTitle = computed(() => ({
+  survey: '多源导入与识别',
+  aerial: '实景地图',
+  cad: 'CAD图纸导入',
+})[props.workspace])
 const pending = ref<{ name: string; data: string; sourceId?: string }>()
+watch(() => props.workspace, (workspace, previous) => {
+  if (workspace !== 'cad' && previous !== 'cad') return
+  if (importKind.value === 'dxf') {
+    pending.value = undefined
+    importKind.value = ''
+    cad.value = []
+    cadOverlay.value = []
+  }
+})
 const controlText = ref('')
 const photoControl = ref<Point>()
 const active = computed(() => design.value.roofs.find((roof) => roof.id === selected.value))
@@ -134,7 +163,6 @@ const measurementLabels = computed(() => {
     }
   })
 })
-const capacity = computed(() => design.value.panels.length * design.value.module.watts / 1000)
 const sheetSize = computed(() => Math.max(20, Math.min(maxSpan, Number(design.value.span) || 300)))
 const view = computed(() => {
   const bounds = props.bounds
@@ -170,11 +198,6 @@ const endpoint = computed(() => `/api/v1/solar-designs/${encodeURIComponent(desi
 let disposed = false
 let model: SiteDesignLayer | undefined
 
-const moduleFields = { width: '宽（m）', length: '长（m）', watts: '功率（W）', voc: 'Voc（V）', vmp: 'Vmp（V）',
-  isc: 'Isc（A）', imp: 'Imp（A）', vocCoeff: 'Voc 温度系数（%/°C）', vmpCoeff: 'Vmp 温度系数（%/°C）' } as const
-const inverterFields = { maxVoltage: '最大直流电压（V）', mpptMin: 'MPPT 最低工作电压（V）', mpptMax: 'MPPT 最高工作电压（V）',
-  maxCurrent: '单路 MPPT 工作电流（A）', maxShortCircuit: '单路 MPPT 短路电流（A）', mppts: 'MPPT 数量', inputsPerMppt: '每 MPPT 输入路数', acKw: 'AC 功率（kW）' } as const
-
 async function api(path: string, init: RequestInit = {}) {
   const res = await fetch(path, { ...init, headers: { ...authHeaders(), ...init.headers } })
   const data = await res.json().catch(() => null)
@@ -189,13 +212,11 @@ async function load(missingIsDraft = true) {
     const response = await api(endpoint.value)
     if (!response?.design || !Array.isArray(response.design.roofs) || !Number.isInteger(response.revision)) throw new Error('设计数据格式无效')
     design.value = { ...initial(), ...response.design }
-    parking.value.edge = 0
     emit('published', design.value.publishedFeatures)
     if (isServiceArea && design.value.span === 2100 && design.value.center.every((value, i) => value === SERVICE_AREA_CENTER[i])) {
       design.value.span = initialSpan
     }
-    featureSource.value = design.value.siteSources.at(-1)?.id ?? ''
-    selectedCarport.value = design.value.carports[0]?.id ?? ''
+    featureSource.value = visibleSources.value.at(-1)?.id ?? ''
     selectedFeature.value = ''
     detailView.value = undefined
     site.value = { center: [...design.value.center], span: design.value.span }
@@ -308,12 +329,7 @@ const drawingTools = [
   ['locate', '图上定位', 'M12 21S6 15 6 10a6 6 0 1 1 12 0c0 5-6 11-6 11z M12 10h.01'],
   ['bounds', '框选范围', 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5'],
 ] as const
-const workspaceDrawingTools = computed(() => tab.value === 'site' ? drawingTools
-  : drawingTools.filter(([key]) => key === 'measure' || key === 'select'))
 const toolIcons = {
-  carport: 'M4 4h16v16H4z M8 16V8h4a2 2 0 0 1 0 4H8',
-  charger: 'm13 2-8 12h6l-1 8 9-12h-6z',
-  select: drawingTools[3][2],
   done: 'm4 12 5 5L20 6',
   undo: 'm9 5-5 5 5 5 M4 10h10a5 5 0 0 1 0 10',
   reset: drawingTools[5][2],
@@ -374,11 +390,6 @@ function pick(event: PointerEvent) {
     photoControl.value = undefined
     return
   }
-  if (mode.value === 'charger') {
-    const point = svgPoint(event)
-    if (point) addCharger(point)
-    return
-  }
   if (mode.value === 'locate') {
     if (hasSpatialData()) { error.value = '已有屋面或配准底图；保留当前原点'; return }
     const point = svgPoint(event)
@@ -400,21 +411,6 @@ function pick(event: PointerEvent) {
     mode.value = 'select'
     detailView.value = undefined
     void map()
-    return
-  }
-  if (movingPanel.value) {
-    const target = svgPoint(event)
-    const panel = design.value.panels.find(({ id }) => id === movingPanel.value)
-    const roof = design.value.roofs.find(({ id }) => id === panel?.roofFaceId)
-    if (!target || !panel || !roof) return
-    const [x, y] = panel.corners[0]
-    const next = panel.corners.map(([a, b]): Point => [a + target[0] - x, b + target[1] - y])
-    if (!fits(roof, next, design.value.layout.setback, design.value.panels.filter(({ id, roofFaceId }) => id !== panel.id && roofFaceId === roof.id))) {
-      error.value = '组件越界、与障碍物冲突或发生重叠'; return
-    }
-    panel.corners = next
-    movingPanel.value = ''
-    error.value = ''
     return
   }
   if (mode.value === 'select') return
@@ -443,12 +439,6 @@ function fitRoof() {
 }
 
 
-
-function pickPanel(event: PointerEvent, id: string) {
-  if (event.button !== 0 || mode.value !== 'select' || tab.value !== 'layout' || movingPanel.value) return
-  event.stopPropagation()
-  movingPanel.value = id
-}
 
 let vertex: { index: number; roofId: string; original: Point } | undefined
 function startVertex(event: PointerEvent, index: number) {
@@ -509,112 +499,6 @@ function startFeatureVertex(event: PointerEvent, index: number) {
   sheet.value?.setPointerCapture(event.pointerId)
 }
 
-const selectedCarport = ref('')
-const carport = computed(() => design.value.carports.find(({ id }) => id === selectedCarport.value))
-const chargingKind = ref<ChargingKind>('pile')
-const parking = ref({ edge: 0, width: 2.4, depth: 5.3, gap: 0.26, count: 3, covered: true })
-const carportBoundary = (site: Carport, ring = site.ring): RoofFace =>
-  ({ id: site.id, name: '光伏车棚', ring, holes: [], plane: [0, 0, 0], source: 'satellite' })
-
-function carportMode(next: 'carport' | 'charger' | 'select') {
-  tab.value = 'carport'
-  mode.value = next
-  draft.value = []
-  movingPanel.value = ''
-  photoControl.value = undefined
-  error.value = ''
-}
-
-function selectCarport(id: string) {
-  selectedCarport.value = id
-  parking.value.edge = 0
-}
-
-function focusCarport() {
-  const ring = carport.value?.ring
-  if (!ring) return
-  const xs = ring.map(([x]) => x), ys = ring.map(([, y]) => y)
-  const west = Math.min(...xs), east = Math.max(...xs), south = Math.min(...ys), north = Math.max(...ys)
-  detailView.value = { center: [(west + east) / 2, (south + north) / 2], span: Math.max(5, (east - west) * 1.22, (north - south) * 1.22) }
-}
-
-function removeCarport() {
-  if (!carport.value || !window.confirm('删除该场地及其中的车位、充电设备和组件？')) return
-  design.value.carports = design.value.carports.filter(site => site.id !== selectedCarport.value)
-  selectCarport(design.value.carports[0]?.id ?? '')
-  carportMode('select')
-}
-
-function finishCarport() {
-  if (!validRing(draft.value)) { error.value = '请绘制至少三个点且无自交的场地轮廓'; return }
-  const id = `carport-${crypto.randomUUID()}`
-  design.value.carports.push({ id, ring: [...draft.value], bays: [], chargers: [], canopy: [], panels: [], azimuth: 0 })
-  selectCarport(id)
-  carportMode('select')
-  status.value = '场地已添加，请选择基准边并排布车位'
-}
-
-function placeParking() {
-  const site = carport.value
-  if (!site) return
-  const { edge, width, depth, gap, count, covered } = parking.value
-  if (![width, depth].every(n => Number.isFinite(n) && n >= 0.5) || !Number.isFinite(gap) || gap < 0 ||
-      !Number.isInteger(count) || count < 1 || count > 200) {
-    error.value = '请检查车位尺寸、间距和数量（1–200）'
-    return
-  }
-  const a = site.ring[edge], b = site.ring[(edge + 1) % site.ring.length]
-  const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy)
-  const winding = Math.sign(site.ring.reduce((sum, p, i) => {
-    const q = site.ring[(i + 1) % site.ring.length]
-    return sum + p[0] * q[1] - p[1] * q[0]
-  }, 0))
-  const total = count * width + (count - 1) * gap
-  const start = (length - total) / 2
-  const rectangle = (x: number, w: number): Point[] =>
-    ([[x, 0.02], [x + w, 0.02], [x + w, depth + 0.02], [x, depth + 0.02]] as Point[]).map(([u, v]) =>
-      [a[0] + (dx * u - winding * dy * v) / length, a[1] + (dy * u + winding * dx * v) / length])
-  const bays = Array.from({ length: count }, (_, i) => rectangle(start + i * (width + gap), width))
-  const canopy = covered ? rectangle(start, total) : []
-  const boundary = carportBoundary(site)
-  if (start <= 0 || bays.some(ring => !fits(boundary, ring, 0)) || (covered && !fits(boundary, canopy, 0))) {
-    error.value = '车位或车棚超出场地，请调整基准边、尺寸或数量'
-    return
-  }
-  Object.assign(site, { bays, canopy, panels: [], azimuth: -Math.atan2(dy, dx) * 180 / Math.PI })
-  carportMode('select')
-  status.value = `已排布 ${count} 个车位`
-}
-
-function addCharger(point: Point) {
-  const site = carport.value
-  if (!site) return
-  const [x, y] = point
-  const radius = chargingKind.value === 'stack' ? 0.6 : 0.25
-  const footprint: Point[] = [[x-radius, y-radius], [x+radius, y-radius], [x+radius, y+radius], [x-radius, y+radius]]
-  if (!fits(carportBoundary(site), footprint, 0) ||
-      site.chargers.some(device => Math.hypot(device.point[0] - x, device.point[1] - y) < 2 * radius + 0.6)) {
-    error.value = '充电设备超出场地或与已布置设备过近'
-    return
-  }
-  site.chargers.push({ point, kind: chargingKind.value })
-  error.value = ''
-  status.value = `已布置 ${site.chargers.length} 台充电设备`
-}
-
-function layCarportModules() {
-  const site = carport.value
-  if (!site?.canopy.length) return
-  try {
-    const panels = layoutRoof(carportBoundary(site, site.canopy), design.value.module,
-      { ...design.value.layout, azimuth: site.azimuth, tilt: 0 })
-    if (!panels.length) throw new Error('车棚范围不足以铺设当前规格的组件')
-    site.panels = panels
-    carportMode('select')
-    status.value = `已铺设 ${panels.length} 块车棚组件`
-  } catch (cause) { error.value = String(cause) }
-}
-
 function polygon(points: Point[]) { return points.map(([x, y]) => `${x},${-y}`).join(' ') }
 function path(roof: RoofFace) {
   return [roof.ring, ...roof.holes].map((ring) => `M${polygon(ring)}Z`).join(' ')
@@ -658,6 +542,11 @@ async function readSource(event: Event, kind: 'dxf' | 'photo') {
   const file = input.files?.[0]
   if (!file) return
   input.value = ''
+  const strictCad = kind === 'dxf' && props.workspace === 'cad'
+  if (strictCad) {
+    pending.value = undefined
+    cad.value = []
+  }
   busy.value = true
   error.value = ''
   try {
@@ -671,7 +560,9 @@ async function readSource(event: Event, kind: 'dxf' | 'photo') {
       reader.readAsDataURL(file)
     })
     if (kind === 'dxf') {
-      const parsed = await api('/api/v1/solar-designs/import-dxf', { method: 'POST', body: file })
+      const endpoint = strictCad ? '/api/v1/solar-designs/import-dxf?layers=defined' : '/api/v1/solar-designs/import-dxf'
+      const parsed = await api(endpoint, { method: 'POST', body: file })
+      if (strictCad !== (props.workspace === 'cad')) return
       cad.value = parsed.entities
       layer.value = layers.value[0] ?? ''
       cadMapping.value = Object.fromEntries(layers.value.map((name) => [name,
@@ -746,7 +637,6 @@ function loadSatelliteRoofs() {
   const east = outline.map(([x]) => x), north = outline.map(([, y]) => y)
   const [xmin, xmax, ymin, ymax] = [Math.min(...east), Math.max(...east), Math.min(...north), Math.max(...north)]
   detailView.value = { center: [(xmin + xmax) / 2, (ymin + ymax) / 2], span: Math.max(xmax - xmin, ymax - ymin) * 1.2 }
-  tab.value = 'site'
   sourcePanel.value = true
   mode.value = 'select'
   selectedFeature.value = design.value.features.find(({ sourceId }) => sourceId === source.id)?.id ?? ''
@@ -834,6 +724,16 @@ function downloadTemplate() {
   downloadSource('geoforge-site-template.dxf', [...records, '0', 'ENDSEC', '0', 'EOF', ''].join('\r\n'), 'application/dxf')
 }
 
+function downloadDefinedCadTemplate() {
+  const records = ['0', 'SECTION', '2', 'HEADER', '9', '$ACADVER', '1', 'AC1009', '0', 'ENDSEC',
+    '0', 'SECTION', '2', 'TABLES', '0', 'TABLE', '2', 'LAYER', '70', String(cadLayers.length + 1)]
+  for (const name of ['0', ...cadLayers.map(({ code }) => code)]) {
+    records.push('0', 'LAYER', '2', name, '70', '0', '62', '7', '6', 'CONTINUOUS')
+  }
+  records.push('0', 'ENDTAB', '0', 'ENDSEC', '0', 'SECTION', '2', 'ENTITIES', '0', 'ENDSEC', '0', 'EOF', '')
+  downloadSource('geoforge-cad-layers.dxf', records.join('\r\n'), 'application/dxf')
+}
+
 function dataUrl(blob: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
@@ -847,13 +747,20 @@ async function readRaster(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
-  if (!/\.tiff?$/i.test(file.name)) { await readSource(event, 'photo'); return }
+  const realMap = props.workspace === 'aerial'
+  if (!realMap && !/\.tiff?$/i.test(file.name)) { await readSource(event, 'photo'); return }
+  const kind = realMap ? rasterKind.value : undefined
+  const override = realMap && rasterEpsg.value !== '' ? rasterEpsg.value : undefined
   input.value = ''
   busy.value = true
   error.value = ''
   try {
     if (file.size > 8 * 1024 * 1024) throw new Error('GeoTIFF 文件必须在 8 MB 以内')
-    const response = await fetch('/api/v1/solar-designs/import-geotiff', { method: 'POST', headers: authHeaders(), body: file })
+    if (override !== undefined && (!Number.isInteger(override) || override <= 0)) throw new Error('请输入有效的源 EPSG 编号')
+    const query = new URLSearchParams()
+    if (kind === 'dem') query.set('kind', kind)
+    if (override !== undefined) query.set('epsg', String(override))
+    const response = await fetch(`/api/v1/solar-designs/import-geotiff?${query}`, { method: 'POST', headers: authHeaders(), body: file })
     if (!response.ok) throw new Error((await response.json()).error?.message ?? 'GeoTIFF 导入失败')
     const bounds = JSON.parse(response.headers.get('X-GeoForge-Bounds') ?? 'null')
     if (!Array.isArray(bounds) || bounds.length !== 4 || !bounds.every(Number.isFinite) ||
@@ -863,10 +770,10 @@ async function readRaster(event: Event) {
     const half = sheetSize.value / 2
     if (west > half || east < -half || south > half || north < -half) throw new Error('GeoTIFF 与项目范围不相交，请检查坐标系和站址')
     const epsg = Number(response.headers.get('X-GeoForge-Source-EPSG')) || undefined
-    addSource({ name: file.name, kind: imageKind.value, data: await dataUrl(file),
-      preview: await dataUrl(await response.blob()), bounds, epsg,
+    addSource({ name: file.name, kind: realMap ? 'aerial' : imageKind.value, data: await dataUrl(file),
+      rasterKind: kind, preview: kind === 'dem' ? undefined : await dataUrl(await response.blob()), bounds, epsg,
       reference: epsg ? `GeoTIFF EPSG:${epsg} → EPSG:4326` : 'GeoTIFF → EPSG:4326' })
-    status.value = 'GeoTIFF 已叠加，可绘制并分类要素'
+    status.value = kind === 'dem' ? 'DEM 已导入，请核对范围' : realMap ? 'DOM 已叠加，请核对位置' : 'GeoTIFF 已叠加，可绘制并分类要素'
   } catch (cause) { error.value = String(cause) }
   finally { busy.value = false }
 }
@@ -997,6 +904,87 @@ function previewCad() {
   } catch (cause) { error.value = String(cause) }
 }
 
+watch(() => [pending.value, cadPosition.value, cadEpsg.value, units.value, zOffset.value,
+  controlText.value, tolerance.value, design.value.center[0], design.value.center[1], sheetSize.value], () => {
+  cadPlacement.value = undefined
+  if (props.workspace === 'cad') quality.value = []
+}, { flush: 'sync' })
+
+async function previewDefinedCad() {
+  const file = pending.value
+  if (!file || importKind.value !== 'dxf' || busy.value) return
+  busy.value = true
+  error.value = ''
+  cadPlacement.value = undefined
+  try {
+    const scale = units.value
+    const offset = zOffset.value === '' ? 0 : zOffset.value ?? 0
+    if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(offset)) throw new Error('请检查图纸单位和高程偏移')
+    let entities = cad.value
+    let points: Control[] = []
+    let epsg: number | undefined
+    const [east, north] = fromLonLat(props.project.center)
+    let transform = ([x, y]: Point): Point => [east + x * scale, north + y * scale]
+    if (cadPosition.value === 'shared') {
+      epsg = Number(cadEpsg.value)
+      if (!Number.isInteger(epsg) || epsg <= 0) throw new Error('请输入有效的源坐标系 EPSG 编号')
+      const data = await (await fetch(file.data)).blob()
+      const result = await api(`/api/v1/solar-designs/import-dxf?layers=defined&epsg=${epsg}`, { method: 'POST', body: data })
+      if (pending.value !== file || props.workspace !== 'cad') return
+      entities = result.entities
+      transform = fromLonLat
+    } else if (cadPosition.value === 'control') {
+      points = controls()
+      transform = verified(points, 'similarity').transform
+    }
+    const objects: CadLayerObject[] = []
+    const invalid = new Map<string, number>()
+    for (const entity of entities) {
+      const layer = definedCadLayer(entity.layer)
+      if (!layer) continue
+      const object = placeCadObject(entity, layer, transform, scale, offset)
+      if (object) objects.push(object)
+      else invalid.set(layer, (invalid.get(layer) ?? 0) + 1)
+    }
+    if (invalid.size) throw new Error(`请修正几何类型或高程 · ${[...invalid].map(([name, count]) => `${name} ${count} 项`).join('、')}`)
+    if (!objects.length) throw new Error('DXF 中没有符合定义的图层实体')
+    checkExtent(objects.map(({ points }) => points.length === 1
+      ? { type: 'Point', coordinates: [points[0][0], points[0][1]] } as const
+      : { type: 'LineString', coordinates: points.map(([x, y]): Point => [x, y]) }))
+    cadPlacement.value = { objects, controls: points, epsg, residuals: points.length ? [...quality.value] : [] }
+    status.value = `已预览 ${objects.length} 项，请核对叠加位置后导入`
+  } catch (cause) { error.value = String(cause) }
+  finally { busy.value = false }
+}
+
+function importDefinedCad() {
+  const file = pending.value
+  const placement = cadPlacement.value
+  if (!file || !placement || !loaded.value || busy.value) return
+  error.value = ''
+  if (design.value.siteSources.some(source => source.cadObjects && source.data === file.data)) {
+    error.value = '当前方案已导入此图纸'
+    return
+  }
+  const { objects, epsg, controls, residuals } = placement
+  const sourceId = addSource({ ...file, kind: 'cad', epsg, cadObjects: objects, controls, residuals,
+    reference: cadPosition.value === 'shared' ? `共享坐标 EPSG:${epsg}` :
+      cadPosition.value === 'origin' ? '原点到原点' : '控制点对准' })
+  for (const [index, { layer, points, hasZ }] of objects.entries()) {
+    if (layer !== 'ROOF') continue
+    const ring = points.map(([x, y]): Point => [x, y])
+    let plane: RoofFace['plane'] = null
+    if (hasZ) {
+      for (let i = 2; i < points.length && !plane; i++) plane = planeFromPoints([points[0], points[1], points[i]], ring[0])
+      if (plane && points.some(([x, y, z]) => Math.abs(z - plane![0] -
+        (x - ring[0][0]) * plane![1] - (y - ring[0][1]) * plane![2]) > 0.03)) plane = null
+    }
+    addRoof(ring, 'dxf', plane, `${sourceId}/${index}`)
+  }
+  cadPlacement.value = undefined
+  status.value = `已导入 ${objects.length} 项 CAD 图层对象，请保存方案`
+}
+
 function importCad() {
   if (!pending.value) return
   error.value = ''
@@ -1101,89 +1089,8 @@ async function importPhoto() {
   } catch (cause) { error.value = String(cause) }
 }
 
-function place() {
-  error.value = ''
-  try {
-    if (roofConflicts.value.length) throw new Error(roofConflicts.value[0])
-    const panels = design.value.roofs.flatMap((roof) => layoutRoof(roof, design.value.module, design.value.layout))
-    design.value.panels = panels
-    design.value.circuits = []
-    status.value = `${panels.length} 块组件已排布`
-  } catch (cause) { error.value = String(cause) }
-}
-
-function removePanel(id: string) {
-  design.value.panels = design.value.panels.filter((panel) => panel.id !== id)
-  design.value.circuits = []
-}
-
-function circuitWarnings() {
-  if (!design.value.circuits.length) return []
-  try {
-    const { module, inverter, low, high, circuits, inverterCount } = design.value
-    const limits = electricalLimits(module, inverter, low, high)
-    const trackers = new Map<string, Circuit[]>()
-    for (const row of circuits) {
-      const key = `${row.inverter}/${row.mppt}`
-      const group = trackers.get(key) ?? []
-      group.push(row)
-      trackers.set(key, group)
-    }
-    const result: string[] = []
-    for (const [key, rows] of trackers) {
-      if (rows.some((r) => r.panelIds.length < limits.min || r.panelIds.length > limits.max ||
-        !Number.isInteger(r.inverter) || r.inverter < 1 || r.inverter > inverterCount ||
-        !Number.isInteger(r.mppt) || r.mppt < 1 || r.mppt > inverter.mppts) || rows.length > limits.parallel ||
-        new Set(rows.map((r) => r.panelIds.length)).size > 1 ||
-        new Set(rows.map((r) => r.panelIds[0]?.replace(/-\d+$/, ''))).size > 1) result.push(`逆变器 / MPPT ${key} 的分配超限或组串不匹配`)
-    }
-    return result
-  } catch (cause) { return [String(cause)] }
-}
-const warnings = computed(circuitWarnings)
-const topology = computed(() => {
-  const inverters = new Map<number, Map<number, Circuit[]>>()
-  for (const row of design.value.circuits) {
-    const trackers = inverters.get(row.inverter) ?? new Map<number, Circuit[]>()
-    const strings = trackers.get(row.mppt) ?? []
-    strings.push(row)
-    trackers.set(row.mppt, strings)
-    inverters.set(row.inverter, trackers)
-  }
-  return [...inverters].sort(([a], [b]) => a - b).map(([index, trackers]) => ({ index, trackers: [...trackers].sort(([a], [b]) => a - b) }))
-})
-
-function circuit() {
-  error.value = ''
-  try {
-    const { module, inverter, panels, low, high } = design.value
-    const limits = electricalLimits(module, inverter, low, high)
-    if (!Number.isInteger(design.value.inverterCount) || design.value.inverterCount < 1) throw new Error('逆变器数量必须为正整数')
-    const assigned = assignCircuits(panels, limits, inverter).filter((item) => item.inverter <= design.value.inverterCount)
-    design.value.circuits = assigned
-    status.value = `允许 ${limits.min}–${limits.max} 块/串，${limits.parallel} 串/MPPT`
-  } catch (cause) { error.value = String(cause) }
-}
-const assignedCount = computed(() => design.value.circuits.reduce((sum, item) => sum + item.panelIds.length, 0))
-const ratios = computed(() => {
-  const groups = new Map<number, number>()
-  for (const { inverter, panelIds } of design.value.circuits) groups.set(inverter, (groups.get(inverter) ?? 0) + panelIds.length)
-  return [...groups].map(([index, count]) => ({ index, ratio: count * design.value.module.watts / 1000 / design.value.inverter.acKw }))
-})
-function exportCircuits() {
-  const csv = ['组串,逆变器,MPPT,组件数,组件ID', ...design.value.circuits.map((row) =>
-    `${row.id},${row.inverter},${row.mppt},${row.panelIds.length},${row.panelIds.join(' ')}`)].join('\r\n')
-  const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = 'solar-strings.csv'
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
 function refreshModel() {
-  model?.setVisible(!props.plan)
-  if (!props.plan) model?.setData(design.value, toLonLat, props.project.baseElevation)
+  model?.setData(design.value, toLonLat, props.project.baseElevation, props.plan, importedCadObjects.value)
 }
 watch(() => props.scene, scene => {
   model?.dispose()
@@ -1191,7 +1098,8 @@ watch(() => props.scene, scene => {
   refreshModel()
 }, { immediate: true })
 watch(() => [props.plan, design.value.roofs, design.value.panels, design.value.carports,
-  design.value.center, design.value.layout.tilt, design.value.features, design.value.publishedFeatures] as const, refreshModel, { deep: true, flush: 'post' })
+  design.value.center, design.value.layout.tilt, design.value.features, design.value.publishedFeatures,
+  importedCadObjects.value] as const, refreshModel, { deep: true, flush: 'post' })
 onMounted(async () => { await Promise.all([load(), listDesigns()]) })
 onBeforeUnmount(() => { disposed = true; model?.dispose() })
 </script>
@@ -1213,20 +1121,12 @@ onBeforeUnmount(() => { disposed = true; model?.dispose() })
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h13l3 3v15H4z M8 3v6h8V3M8 21v-7h8v7" /></svg>
               </button>
             </div>
-        <div v-if="tab === 'carport'" class="drawing-toolbar" role="group" aria-label="车棚绘图工具">
-          <button type="button" class="btn btn--ghost" :aria-pressed="mode === 'carport'" @click="carportMode('carport')" aria-label="场地绘制" title="场地绘制"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.carport" /></svg></button>
-          <button v-if="mode === 'carport'" type="button" class="btn btn--primary" @click="finishCarport" aria-label="完成场地" title="完成场地"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.done" /></svg></button>
-          <button v-if="mode === 'carport' && draft.length" type="button" class="btn btn--ghost" @click="draft.pop()" aria-label="撤销一点" title="撤销一点"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.undo" /></svg></button>
-          <button type="button" class="btn btn--ghost" :aria-pressed="mode === 'charger'" :disabled="!carport" @click="carportMode('charger')" aria-label="布置充电设备" title="布置充电设备"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.charger" /></svg></button>
-          <button type="button" class="btn btn--ghost" @click="carportMode('select')" aria-label="选择场地" title="选择场地"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.select" /></svg></button>
-          <button v-if="detailView" type="button" class="btn btn--ghost" @click="resetView" aria-label="返回总图" title="返回总图"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.reset" /></svg></button>
-        </div>
-        <div v-else class="drawing-toolbar" role="group" aria-label="绘图工具">
-          <button v-for="[key, label, icon] in workspaceDrawingTools" :key="key"
-            type="button" class="btn btn--ghost" :aria-pressed="mode === key" @click="mode = key; draft = []; movingPanel = ''" :aria-label="label" :title="label"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icon" /></svg></button>
+        <div v-if="workspace !== 'aerial'" class="drawing-toolbar" role="group" aria-label="绘图工具">
+          <button v-for="[key, label, icon] in drawingTools" :key="key"
+            type="button" class="btn btn--ghost" :aria-pressed="mode === key" @click="mode = key; draft = []" :aria-label="label" :title="label"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icon" /></svg></button>
           <button v-if="mode === 'roof' || mode === 'hole'" type="button" class="btn btn--primary" @click="finish" aria-label="完成轮廓" title="完成轮廓"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.done" /></svg></button>
-          <button v-if="tab === 'site'" type="button" class="btn btn--ghost" :aria-pressed="mode === 'feature'" @click="mode = 'feature'; tab = 'site'; sourcePanel = true; draft = []; movingPanel = ''" aria-label="绘制要素" title="绘制要素"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.feature" /></svg></button>
-          <button v-if="tab === 'site' && isServiceArea" type="button" class="btn btn--ghost" @click="loadSatelliteRoofs" aria-label="卫星屋顶判读" title="卫星屋顶判读"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.satellite" /></svg></button>
+          <button type="button" class="btn btn--ghost" :aria-pressed="mode === 'feature'" @click="mode = 'feature'; sourcePanel = true; draft = []" aria-label="绘制要素" title="绘制要素"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.feature" /></svg></button>
+          <button v-if="isServiceArea && workspace === 'survey'" type="button" class="btn btn--ghost" @click="loadSatelliteRoofs" aria-label="卫星屋顶判读" title="卫星屋顶判读"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.satellite" /></svg></button>
           <select class="drawing-category" v-if="mode === 'feature'" v-model="featureCategory" aria-label="绘制类别"><option v-for="(label, key) in categories" :key="key" :value="key">{{ label }}</option></select>
           <button v-if="mode === 'feature'" type="button" class="btn btn--primary" @click="drawFeature" aria-label="添加轮廓" title="添加轮廓"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.done" /></svg></button>
           <button v-if="mode === 'feature' && feature" type="button" class="btn btn--ghost" @click="redrawFeature" aria-label="替换所选轮廓" title="替换所选轮廓"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="toolIcons.replace" /></svg></button>
@@ -1238,19 +1138,26 @@ onBeforeUnmount(() => { disposed = true; model?.dispose() })
         </Teleport>
         <svg ref="sheet" class="plot" :viewBox="viewport" preserveAspectRatio="none"
           aria-label="光伏设计平面图" tabindex="0"
-          @keydown.esc="tab === 'carport' && carportMode('select')"
-          @contextmenu="panTool ? $event.preventDefault() : tab === 'carport' && mode !== 'select' && ($event.preventDefault(), carportMode('select'))" @pointerdown.capture="capturePan" @pointerdown="startDrawing" @pointermove="moveDrawing" @pointerup="endDrawing"
+          @contextmenu="panTool && $event.preventDefault()" @pointerdown.capture="capturePan" @pointerdown="startDrawing" @pointermove="moveDrawing" @pointerup="endDrawing"
           @pointercancel="endDrawing" @wheel.prevent="zoomDrawing">
-          <image v-if="editing && photoOverlay" :href="photoOverlay" :x="-sheetSize/2" :y="-sheetSize/2" :width="sheetSize" :height="sheetSize" preserveAspectRatio="none" />
-          <image v-if="editing && sourcePanel && raster?.preview && rasterRect" :href="raster.preview" v-bind="rasterRect" preserveAspectRatio="none" />
+          <image opacity="0.65" v-if="editing && photoOverlay" :href="photoOverlay" :x="-sheetSize/2" :y="-sheetSize/2" :width="sheetSize" :height="sheetSize" preserveAspectRatio="none" />
+          <image opacity="0.65" v-if="editing && sourcePanel && raster?.preview && rasterRect" :href="raster.preview" v-bind="rasterRect" preserveAspectRatio="none" />
+          <rect v-if="editing && workspace === 'aerial' && raster?.rasterKind === 'dem' && rasterRect"
+            v-bind="rasterRect" class="dem-footprint" />
           <polygon v-for="shape in baseShapes" :key="shape.kind + '/' + shape.id"
             :class="['plan-shape', 'plan-shape--' + shape.kind]" :points="polygon(shape.ring.map(fromLonLat))">
             <title>{{ shape.name }}</title>
           </polygon>
-          <polyline v-for="(line, index) in cadOverlay" :key="index" :points="polygon(line)" class="cad-line" />
-          <g v-for="site in design.carports" :key="site.id"
-            :class="{ 'carport-active': tab === 'carport' && selectedCarport === site.id }"
-            @pointerdown="tab === 'carport' && mode === 'select' && selectCarport(site.id)">
+          <polyline v-for="(line, index) in editing && showCadImport ? cadOverlay : []" :key="index" :points="polygon(line)" class="cad-line" />
+          <g v-for="(item, index) in workspace === 'cad' && editing && cadPlacement
+            ? cadPlacement.objects : importedCadObjects.filter(object => object.layer !== 'ROOF')" :key="'cad-object-' + index"
+            :class="['cad-object', 'cad-object--' + item.layer]">
+            <title>{{ item.layer }}{{ item.hasZ ? ' · 高程 ' + item.points[0][2].toFixed(3) + ' m' : '' }}</title>
+            <circle v-if="item.points.length === 1" :cx="item.points[0][0]" :cy="-item.points[0][1]" :r="markerSize * 0.65" />
+            <polygon v-else-if="item.closed" :points="polygon(item.points.map(([x, y]) => [x, y]))" />
+            <polyline v-else :points="polygon(item.points.map(([x, y]) => [x, y]))" />
+          </g>
+          <g v-for="site in design.carports" :key="site.id">
             <polygon :points="polygon(site.ring)" class="carport-site" />
             <polygon v-if="site.canopy.length" :points="polygon(site.canopy)" class="carport-canopy" />
             <polygon v-for="(bay, index) in site.bays" :key="index" :points="polygon(bay)" class="carport-bay" />
@@ -1258,17 +1165,12 @@ onBeforeUnmount(() => { disposed = true; model?.dispose() })
             <circle v-for="({ point, kind }, index) in site.chargers" :key="'charger-' + index"
               :cx="point[0]" :cy="-point[1]" :r="Math.max(markerSize * 0.55, kind === 'stack' ? 0.6 : 0.25)"
               :class="['carport-charger', kind]"><title>{{ kind === 'stack' ? '充电堆' : '充电桩' }} {{ index + 1 }}</title></circle>
-            <line v-if="tab === 'carport' && carport?.id === site.id"
-              :x1="site.ring[parking.edge][0]" :y1="-site.ring[parking.edge][1]"
-              :x2="site.ring[(parking.edge + 1) % site.ring.length][0]" :y2="-site.ring[(parking.edge + 1) % site.ring.length][1]"
-              class="carport-edge" />
           </g>
           <path v-for="roof in design.roofs" :key="roof.id" :d="path(roof)" fill-rule="evenodd"
             :class="['roof', { active: selected === roof.id, unconfirmed: !roof.plane }]" @pointerdown="mode === 'select' && (selected = roof.id)" />
           <polygon v-for="panel in design.panels" :key="panel.id" :points="polygon(panel.corners)"
-            :class="['panel', { highlighted: highlight.has(panel.id), moving: movingPanel === panel.id }]"
-            @pointerdown="pickPanel($event, panel.id)" @contextmenu.prevent="!panTool && tab === 'layout' && removePanel(panel.id)" />
-          <g v-for="item in !editing || (tab === 'site' && sourcePanel) ? design.features : []" :key="item.id"
+            class="panel" />
+          <g v-for="item in !editing || (sourcePanel) ? design.features : []" :key="item.id"
             :class="['site-feature', item.category, { 'is-selected': selectedFeature === item.id, 'needs-review': !item.reviewed }]"
             @pointerdown="mode === 'select' && (selectedFeature = item.id)">
             <circle v-if="item.geometry.type === 'Point'" :cx="item.geometry.coordinates[0]" :cy="-item.geometry.coordinates[1]" :r="markerSize * 1.5" />
@@ -1293,17 +1195,13 @@ onBeforeUnmount(() => { disposed = true; model?.dispose() })
               :r="markerSize" class="vertex" @pointerdown.stop="startFeatureVertex($event, index)" />
           </template>
         </svg>
-        <p v-if="editing && mode === 'carport'">沿场地边界依次点击，绘制后选择「完成场地」。</p>
-        <p v-else-if="editing && mode === 'charger'">在选中场地内点击布置{{ chargingKind === 'stack' ? '充电堆' : '充电桩' }}。右键结束布置。</p>
-        <p v-else-if="editing && movingPanel">点击组件左下角的新位置，或点击「选择 / 编辑」取消。</p>
-        <p v-else-if="editing && mode === 'bounds'">依次点击设计范围的两个对角点。</p>
-        <p v-else-if="editing && tab === 'layout'">选择模式下点击组件可移动，右键可移除。</p>
+        <p v-if="editing && mode === 'bounds'">依次点击设计范围的两个对角点。</p>
       </div>
       <Teleport defer to="#ne-plan-settings">
       <aside v-if="editing" v-show="settingsOpen" id="ne-plan-settings-panel" class="design-tools"
         aria-label="绘图设置" @keydown.esc.stop="closeSettings">
         <header class="site-head">
-          <div><h2>{{ workspace === 'survey' ? '3D 场景搭建与屋面／场地识别' : '3D 设计与组件／微电网布设' }}</h2><p>{{ design.roofs.length }} 片屋面 · {{ capacity.toFixed(2) }} kWp</p></div>
+          <div><h2>{{ workspaceTitle }}</h2><p v-if="workspace === 'survey'">{{ design.roofs.length }} 片屋面</p></div>
           <button type="button" class="btn btn--ghost settings-close" @click="closeSettings">收起</button>
           <div class="actions">
             <button type="button" class="btn btn--ghost" :disabled="busy" @click="load()">读取方案</button>
@@ -1311,235 +1209,192 @@ onBeforeUnmount(() => { disposed = true; model?.dispose() })
             <button type="button" class="btn btn--primary" :disabled="busy || !loaded" @click="save()">保存方案</button>
           </div>
         </header>
-        <nav v-if="workspace === 'design'" class="actions" aria-label="布设步骤">
-          <button type="button" class="btn btn--ghost" :aria-pressed="tab === 'layout'" @click="selectTab('layout')">组件布局</button>
-          <button type="button" class="btn btn--ghost" :aria-pressed="tab === 'electrical'" @click="selectTab('electrical')">电气初设</button>
-          <button type="button" class="btn btn--ghost" :aria-pressed="tab === 'carport'" @click="carportMode('select')">车位、车棚与充电</button>
-          <button type="button" class="btn btn--ghost" @click="emit('openMicrogrid')">三维光储充方案</button>
-        </nav>
-        <template v-if="tab === 'carport'">
+        <section v-if="workspace === 'aerial'">
+          <h3>GeoTIFF 导入与坐标核对</h3>
+          <p>项目坐标系 · {{ projectCrs.name }}</p>
+          <p v-if="projectCrs.needsZone && project.zone !== null">
+            {{ project.zone }} 带 · 中央子午线 {{ centralMeridian(projectCrs, project.zone) }}°
+          </p>
+          <label>数据类型<select v-model="rasterKind" aria-label="数据类型" :disabled="busy"><option value="dom">DOM 正射影像</option><option value="dem">DEM 高程数据</option></select></label>
+          <label>源坐标系 EPSG<input v-model.number="rasterEpsg" type="number" min="1" step="1" :disabled="busy" placeholder="留空读取文件坐标系" /></label>
+          <label>GeoTIFF 文件<input type="file" accept=".tif,.tiff" :disabled="busy" @change="readRaster" /></label>
+          <label>预览数据<select v-model="featureSource" aria-label="预览数据"><option value="">项目底图</option>
+            <option v-for="source in mapSources" :key="source.id" :value="source.id">{{ source.rasterKind === 'dem' ? 'DEM' : 'DOM' }} · {{ source.name }}</option>
+          </select></label>
+          <p v-if="raster?.reference">{{ raster.reference }}</p>
+          <p v-if="raster?.rasterKind === 'dem'">蓝框显示 DEM 覆盖范围</p>
+        </section>
+        <template v-else-if="workspace === 'cad'">
           <section>
-            <h3>车棚场地</h3>
-            <label>场地<select :value="selectedCarport" @change="selectCarport(($event.target as HTMLSelectElement).value)">
-              <option value="">请选择场地</option>
-              <option v-for="(site, index) in design.carports" :key="site.id" :value="site.id">场地 {{ index + 1 }} · {{ site.bays.length }} 个车位</option>
-            </select></label>
-            <p v-if="!carport">使用图上方的「场地绘制」添加场地。</p>
-            <div v-else class="actions">
-              <button type="button" class="btn btn--ghost" @click="focusCarport">定位场地</button>
-              <button type="button" class="btn btn--ghost" @click="removeCarport">删除场地</button>
-            </div>
-          </section>
-          <template v-if="carport">
-            <section>
-              <h3>车位排布</h3>
-              <form @submit.prevent="placeParking">
-                <label>基准边<select v-model.number="parking.edge">
-                  <option v-for="(_, index) in carport.ring" :key="index" :value="index">边 {{ index + 1 }}</option>
-                </select></label>
-                <div class="actions">
-                  <button type="button" class="btn btn--ghost" @click="parking.width = 2.4; parking.depth = 5.3">普通车位</button>
-                  <button type="button" class="btn btn--ghost" @click="parking.width = 3.5; parking.depth = 16">重卡车位</button>
-                </div>
-                <div class="fields">
-                  <label>车位长（m）<input v-model.number="parking.depth" type="number" min="0.5" step="any" required /></label>
-                  <label>车位宽（m）<input v-model.number="parking.width" type="number" min="0.5" step="any" required /></label>
-                  <label>数量<input v-model.number="parking.count" type="number" min="1" max="200" required /></label>
-                  <label>车位间距（m）<input v-model.number="parking.gap" type="number" min="0" step="any" required /></label>
-                </div>
-                <label class="check"><input v-model="parking.covered" type="checkbox" /> 添加车棚</label>
-                <p v-if="carport.panels.length">重新排布车位会清除该车棚的现有组件。</p>
-                <button type="submit" class="btn btn--primary">排布车位</button>
-              </form>
-            </section>
-            <section>
-              <h3>充电设备</h3>
-              <label>设备类型<select v-model="chargingKind"><option value="pile">充电桩</option><option value="stack">充电堆</option></select></label>
-              <div class="actions">
-                <button type="button" class="btn btn--ghost" @click="carportMode('charger')">在图上布置</button>
-                <button type="button" class="btn btn--ghost" :disabled="!carport.chargers.length" @click="carport.chargers.pop()">撤销最后一台</button>
-              </div>
-              <p>已布置 {{ carport.chargers.filter(device => device.kind === 'pile').length }} 台充电桩 · {{ carport.chargers.filter(device => device.kind === 'stack').length }} 台充电堆</p>
-            </section>
-            <section>
-              <h3>光伏组件</h3>
-              <p>{{ design.module.width }} × {{ design.module.length }} m · {{ design.module.watts }} W/块</p>
-              <p>本场地 {{ carport.panels.length }} 块 · {{ (carport.panels.length * design.module.watts / 1000).toFixed(2) }} kWp</p>
-              <div class="actions">
-                <button type="button" class="btn btn--primary" :disabled="!carport.canopy.length" @click="layCarportModules">铺设组件</button>
-              </div>
-            </section>
-          </template>
-        </template>
-        <template v-if="tab === 'site'">
-          <section>
-            <h3>站址定位</h3>
-            <div class="fields">
-              <label>工作区中的方案<select :value="designId" :disabled="busy" @change="openDesign">
-                <option v-if="!designList.some(({ id }) => id === designId)" :value="designId">当前草稿</option>
-                <option v-for="item in designList" :key="item.id" :value="item.id">{{ item.name }} · {{ item.projectId }}</option>
-              </select></label>
-              <label>当前方案名称<input v-model.trim="design.name" maxlength="100" /></label>
-            </div>
-            <form class="fields" @submit.prevent="map">
-              <label>经度<input v-model.number="site.center[0]" type="number" step="any" required /></label>
-              <label>纬度<input v-model.number="site.center[1]" type="number" step="any" required /></label>
-              <label>设计范围边长（m）<input v-model.number="site.span" type="number" min="20" :max="maxSpan" required /></label>
-              <button type="submit" class="btn btn--ghost">定位并加载</button>
-            </form>
-          </section>
-          <section>
-            <h3>导入底图</h3>
-            <label><input v-model="sourcePanel" type="checkbox" /> 多源要素提取与配准</label>
-            <template v-if="sourcePanel">
-              <label>显示影像／要素来源<select v-model="featureSource"><option value="">项目卫星底图</option>
-                <option v-for="source in design.siteSources" :key="source.id" :value="source.id">{{ source.name }}</option></select></label>
-              <p v-if="raster?.reference">{{ raster.reference }}</p>
-              <p v-if="raster?.residuals">已归档检查误差（m）：{{ raster.residuals.map((value) => value.toFixed(3)).join(' / ') }}</p>
-              <label>待导入影像类型<select v-model="imageKind"><option value="satellite">卫星影像</option><option value="aerial">航拍正射影像</option></select></label>
-              <label>正射影像<input type="file" accept=".tif,.tiff,.jpg,.jpeg,.png" :disabled="busy" @change="readRaster" /></label>
-              <label>地面测绘<input type="file" accept=".geojson,.csv" :disabled="busy" @change="stageSurvey" /></label>
-              <template v-if="surveyFile">
-                <p>{{ surveyFile.name }}</p>
-                <label>测绘 EPSG<input v-model.number="surveyEpsg" type="number" min="1" placeholder="留空使用局部控制点" /></label>
-                <label v-if="!surveyEpsg">测绘控制点（前两对拟合，其余独立检查）<textarea v-model="surveyControls" placeholder="源 X, 源 Y, 东 m, 北 m" /></label>
-                <label>测点高程单位<select v-model.number="surveyElevationUnit"><option :value="1">米</option><option :value="0.001">毫米</option></select></label>
-                <label>测绘高程基准<input v-model.trim="surveyDatum" placeholder="未知时留空" /></label>
-                <button class="btn btn--primary" type="button" :disabled="busy" @click="applySurvey">提取测绘要素</button>
-              </template>
-              <label>检查点误差限值（m）<input v-model.number="tolerance" type="number" min="0.001" step="any" /></label>
-              <p v-if="quality.length">独立检查点误差（m）：{{ quality.map((value) => value.toFixed(3)).join(' / ') }}</p>
-              <button class="btn btn--ghost" type="button" @click="downloadTemplate">下载 DXF 图层模板</button>
-            </template>
+            <h3>选择图纸</h3>
             <label>CAD 图纸<input type="file" accept=".dxf" :disabled="busy" @change="readSource($event, 'dxf')" /></label>
-            <label v-if="!sourcePanel">拍摄图<input type="file" accept="image/png,image/jpeg" :disabled="busy" @change="readSource($event, 'photo')" /></label>
-            <template v-if="pending && importKind">
-              <p>{{ pending.name }}</p>
-              <template v-if="importKind === 'photo'">
-                <img :src="pending.data" alt="待配准拍摄图" class="photo-source" @click="pickPhotoControl" />
-                <p>{{ photoControl ? '在平面图上点击对应位置。' : '可点击照片取点，再到平面图选对应位置。' }}</p>
-              </template>
-              <template v-else>
-                <div class="fields">
-                  <label>CAD 图层<select v-model="layer"><option v-for="item in layers" :key="item">{{ item }}</option></select></label>
-                  <label v-if="!sourcePanel">用途<select v-model="layerRole"><option value="roof">屋面轮廓</option><option value="hole">禁布区</option></select></label>
-                  <label>图纸单位<select v-model.number="units"><option :value="1">米</option><option :value="0.001">毫米</option></select></label>
-                  <label>高程加值（m，留空待确认）<input v-model.number="zOffset" type="number" step="any" /></label>
-                  <label>平面坐标系 EPSG<input v-model.number="cadEpsg" type="number" min="1" placeholder="留空使用局部控制点" /></label>
-                  <button class="btn btn--ghost" type="button" :disabled="busy" @click="applyCadCrs">应用坐标系</button>
-                </div>
-                <template v-if="sourcePanel">
-                  <label v-for="name in layers" :key="name">{{ name }}<select v-model="cadMapping[name]"><option value="">待复核</option>
-                    <option value="ignore">忽略</option><option v-for="(label, key) in categories" :key="key" :value="key">{{ label }}</option></select></label>
-                </template>
-              </template>
-              <label v-if="importKind === 'photo' || !appliedEpsg">控制点，每行「源 X, 源 Y, 东 m, 北 m」<textarea v-model="controlText" rows="4"
-                :placeholder="sourcePanel ? (importKind === 'photo' ? '前三对拟合，其余独立检查' : '前两对拟合，其余独立检查') : (importKind === 'photo' ? '源坐标为像素，输入 2 或 4 对' : '输入 2–3 对，项目局部坐标可留空')" /></label>
-              <div class="actions">
-                <template v-if="importKind === 'dxf'">
-                  <button class="btn btn--ghost" type="button" @click="previewCad">预览图层</button>
-                  <button v-if="sourcePanel" class="btn btn--primary" type="button" @click="applyCadFeatures">提取图层要素</button>
-                  <button v-else class="btn btn--primary" type="button" @click="importCad">应用图层</button>
-                </template>
-                <button v-else class="btn btn--primary" type="button" @click="importPhoto">配准照片</button>
-                <button class="btn btn--ghost" type="button" @click="pending = undefined; photoControl = undefined; cad = []; cadOverlay = []; importKind = ''">关闭导入</button>
-              </div>
-            </template>
-          </section>
-          <section v-if="sourcePanel">
-            <h3>复核与发布</h3>
-            <label>要素<select v-model="selectedFeature" aria-label="要素"><option value="">请选择</option>
-              <option v-for="(item, index) in design.features" :key="item.id" :value="item.id">
-                {{ index + 1 }} · {{ item.category ? categories[item.category] : '待分类' }} · {{ item.reviewed ? '已复核' : item.issue || '待复核' }}
-              </option></select></label>
-            <template v-if="feature">
-              <p v-if="feature.attributes?.roofStyle"><strong>{{ feature.attributes.name }} · {{ feature.attributes.roofStyle }}</strong><br />{{ feature.attributes.roofEvidence }}</p>
-              <label>类别<select v-model="feature.category" @change="feature.reviewed = false"><option value="">待分类</option>
-                <option v-for="(label, key) in categories" :key="key" :value="key">{{ label }}</option></select></label>
-              <div class="actions">
-                <button class="btn btn--ghost" type="button" @click="confirmFeature">确认要素</button>
-                <button class="btn btn--ghost" type="button" @click="design.features = design.features.filter(({ id }) => id !== selectedFeature); selectedFeature = ''">移除草稿要素</button>
-              </div>
-            </template>
-            <div class="actions">
-              <button class="btn btn--primary" type="button" :disabled="busy || !loaded" @click="publishFeatures">发布已复核要素</button>
-              <button v-if="design.publishedFeatures" class="btn btn--ghost" type="button"
-                @click="downloadSource('site-features.geojson', JSON.stringify(design.publishedFeatures, null, 2), 'application/geo+json')">导出第 {{ design.publishedFeatures.version }} 版</button>
-            </div>
+            <p v-if="pending && importKind === 'dxf'" class="cad-filename">{{ pending.name }}</p>
+            <p v-else>支持 DXF，单个文件最大 8 MB。DWG 请另存为 DXF。</p>
+            <button type="button" class="btn btn--ghost" @click="downloadDefinedCadTemplate">下载六类图层模板</button>
           </section>
           <section>
-            <h3>屋面确认</h3>
-            <button v-if="legacyZones.some(({kind}) => kind === 'roof')" type="button" class="btn btn--ghost" @click="importLegacy">复制项目已有屋面</button>
-            <p v-for="conflict in roofConflicts" :key="conflict" class="design-error">{{ conflict }}</p>
-            <label>屋面<select v-model="selected"><option value="">请选择</option><option v-for="roof in design.roofs" :key="roof.id" :value="roof.id">{{ roof.name }}{{ roof.plane ? '' : ' · 待定高' }}</option></select></label>
-            <template v-if="active">
-              <label>名称<input v-model.trim="active.name" /></label>
-              <p>{{ active.source }} · {{ (area(active.ring) - active.holes.reduce((sum, ring) => sum + area(ring), 0)).toFixed(1) }} m² · {{ active.heightSource === 'drawing' ? '图纸标高' : active.heightSource === 'manual' ? '人工确认' : '待定高' }}</p>
-              <form :key="active.id" class="fields" @submit.prevent="commitPlane">
-                <label>首顶点标高（m）<input name="height" type="number" step="any" :value="active.plane?.[0]" required /></label>
-                <label>坡度（°）<input name="slope" type="number" min="0" max="70" step="any" :value="active.plane ? Math.atan(Math.hypot(active.plane[1], active.plane[2])) * 180 / Math.PI : 0" required /></label>
-                <label>下坡方位（°）<input name="azimuth" type="number" min="0" max="360" step="any" :value="active.plane ? (Math.atan2(-active.plane[1], -active.plane[2]) * 180 / Math.PI + 360) % 360 : 180" required /></label>
-                <button type="submit" class="btn btn--primary">确认屋面</button>
-              </form>
-              <button type="button" class="btn btn--ghost" @click="splitting = !splitting; splitVertex = undefined; mode = 'select'">{{ splitting ? '取消屋脊分片' : '沿屋脊拆分' }}</button>
-              <p v-if="splitting">在屋面边界依次点击两个屋脊端点，拆分后分别确认坡度与标高。</p>
-              <button type="button" class="btn btn--ghost" @click="invalidate(active.id); design.roofs = design.roofs.filter(({id}) => id !== selected); selected = ''">删除屋面</button>
+            <h3>图层定义</h3>
+            <table class="cad-layers">
+              <thead><tr><th scope="col">图层名称</th><th scope="col">几何要求</th><th scope="col">检测数量</th></tr></thead>
+              <tbody>
+                <tr v-for="{ code, label, geometry } in cadLayers" :key="code">
+                  <th scope="row">{{ label }}<code>{{ code }}</code></th>
+                  <td>{{ geometry }}</td>
+                  <td>{{ pending && importKind === 'dxf' ? cadInventory.counts.get(code) ?? 0 : '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="pending && importKind === 'dxf' && cadInventory.ignored.length" class="cad-filename">
+              已跳过未定义图层 · {{ cadInventory.ignored.join('、') }}
+            </p>
+          </section>
+          <section>
+            <h3>坐标对准</h3>
+            <p>项目坐标系 · {{ projectCrs.name }}<template v-if="projectCrs.needsZone && project.zone !== null"> · {{ project.zone }} 带</template></p>
+            <label>定位方式<select v-model="cadPosition" aria-label="定位方式" :disabled="busy">
+              <option value="origin">原点到原点</option>
+              <option value="shared">按共享坐标</option>
+              <option value="control">控制点对准</option>
+            </select></label>
+            <p v-if="cadPosition === 'origin'">将 CAD 世界坐标原点放到项目中心，X 朝东，Y 朝北。</p>
+            <template v-else-if="cadPosition === 'shared'">
+              <label>源坐标系 EPSG<input v-model.number="cadEpsg" type="number" min="1" step="1" :disabled="busy" /></label>
+              <p>平面坐标按源坐标系定义的单位转换。</p>
             </template>
-          </section>
-        </template>
-        <template v-if="tab === 'layout'">
-          <section>
-            <h3>组件与排布参数</h3>
-            <form class="fields" @submit.prevent="place">
-              <label>组件宽（m）<input v-model.number="design.module.width" type="number" min="0.1" step="any" required @change="invalidate()" /></label>
-              <label>组件长（m）<input v-model.number="design.module.length" type="number" min="0.1" step="any" required @change="invalidate()" /></label>
-              <label>组件功率（W）<input v-model.number="design.module.watts" type="number" min="1" step="any" required @change="design.circuits = []" /></label>
-              <label>组件方位（°）<input v-model.number="design.layout.azimuth" type="number" step="any" required @change="invalidate()" /></label>
-              <label>附加倾角（°）<input v-model.number="design.layout.tilt" type="number" min="0" max="75" step="any" required @change="invalidate()" /></label>
-              <label>行间距（m）<input v-model.number="design.layout.rowGap" type="number" min="0" step="any" required @change="invalidate()" /></label>
-              <label>列间距（m）<input v-model.number="design.layout.gap" type="number" min="0" step="any" required @change="invalidate()" /></label>
-              <label>退距（m）<input v-model.number="design.layout.setback" type="number" min="0" step="any" required @change="invalidate()" /></label>
-              <label class="check"><input v-model="design.layout.landscape" type="checkbox" @change="invalidate()" />横装</label>
-              <button class="btn btn--primary" type="submit">生成组件布局</button>
-            </form>
-            <div v-for="roof in design.roofs" :key="roof.id" class="roof-count">{{ roof.name }} · {{ design.panels.filter(({roofFaceId}) => roofFaceId === roof.id).length }} 块{{ roof.plane ? '' : ' · 待定高' }}</div>
-          </section>
-        </template>
-        <template v-if="tab === 'electrical'">
-          <section>
-            <h3>设备铭牌与设计条件</h3>
+            <template v-else>
+              <label>对应点<textarea v-model="controlText" :disabled="busy" placeholder="CAD X, CAD Y, 设计局部东 m, 设计局部北 m" /></label>
+              <p>每行一对。前两对拟合平移、旋转和比例，其余点用于误差检查，至少填写三对。</p>
+              <label>检查点误差限值（m）<input v-model.number="tolerance" type="number" min="0.001" step="any" :disabled="busy" /></label>
+              <p v-if="quality.length">检查点误差 · {{ quality.map(value => value.toFixed(3)).join(' / ') }} m</p>
+            </template>
             <div class="fields">
-              <label v-for="(label, key) in moduleFields" :key="key">组件 {{ label }}<input v-model.number="design.module[key]" type="number" step="any" @change="key === 'width' || key === 'length' ? invalidate() : design.circuits = []" /></label>
-              <label v-for="(label, key) in inverterFields" :key="key">{{ label }}<input v-model.number="design.inverter[key]" type="number" step="any" @change="design.circuits = []" /></label>
-              <label>最低组件温度（°C）<input v-model.number="design.low" type="number" @change="design.circuits = []" /></label>
-              <label>最高组件温度（°C）<input v-model.number="design.high" type="number" @change="design.circuits = []" /></label>
-              <label>逆变器数量<input v-model.number="design.inverterCount" type="number" min="1" @change="design.circuits = []" /></label>
-              <label>DC/AC 比下限<input v-model.number="design.ratioMin" type="number" step="any" /></label>
-              <label>DC/AC 比上限<input v-model.number="design.ratioMax" type="number" step="any" /></label>
+              <label>{{ cadPosition === 'origin' ? '图纸单位' : '高程单位' }}<select v-model.number="units" :disabled="busy">
+                <option :value="1">米</option><option :value="0.001">毫米</option>
+                <option :value="0.01">厘米</option><option :value="0.3048">英尺</option>
+              </select></label>
+              <label>高程偏移（m）<input v-model.number="zOffset" type="number" step="any" placeholder="0" :disabled="busy" /></label>
             </div>
             <div class="actions">
-              <button type="button" class="btn btn--primary" @click="circuit">建议组串与 MPPT</button>
-              <button type="button" class="btn btn--ghost" :disabled="!design.circuits.length || warnings.length > 0" @click="exportCircuits">导出组串 CSV</button>
-            </div>
-            <p>已分配 {{ assignedCount }} 块 · 未分配 {{ design.panels.length - assignedCount }} 块</p>
-            <button v-if="design.panels.length > assignedCount" type="button" class="btn btn--ghost" @click="selectedCircuit = 'unassigned'">在图中标记未分配组件</button>
-            <p v-for="row in ratios" :key="row.index">逆变器 {{ row.index }} · DC/AC {{ row.ratio.toFixed(2) }} {{ row.ratio < design.ratioMin || row.ratio > design.ratioMax ? '超出目标范围' : '' }}</p>
-            <p v-for="warning in warnings" :key="warning" class="design-error">{{ warning }}</p>
-            <div v-if="topology.length" class="topology">
-              <h3>直流单线拓扑</h3>
-              <details v-for="device in topology" :key="device.index" open>
-                <summary>逆变器 {{ device.index }}</summary>
-                <div v-for="[mppt, strings] in device.trackers" :key="mppt" class="tracker">
-                  <strong>MPPT {{ mppt }}</strong>
-                  <div v-for="row in strings" :key="row.id" class="circuit-row">
-                    <button type="button" class="btn btn--ghost" @click="selectedCircuit = row.id">{{ row.id }} · {{ row.panelIds.length }} 块</button>
-                    <label>逆变器<input :value="row.inverter" type="number" min="1" @change="row.inverter = Number(($event.target as HTMLInputElement).value)" /></label>
-                    <label>MPPT<input :value="row.mppt" type="number" min="1" @change="row.mppt = Number(($event.target as HTMLInputElement).value)" /></label>
-                  </div>
-                </div>
-              </details>
+              <button type="button" class="btn btn--ghost" :disabled="busy || !pending || importKind !== 'dxf'" @click="previewDefinedCad">预览对准</button>
+              <button type="button" class="btn btn--primary" :disabled="busy || !loaded || !cadPlacement" @click="importDefinedCad">导入定义图层</button>
             </div>
           </section>
+        </template>
+        <template v-else>
+        <section>
+          <h3>站址定位</h3>
+          <div class="fields">
+            <label>工作区中的方案<select :value="designId" :disabled="busy" @change="openDesign">
+              <option v-if="!designList.some(({ id }) => id === designId)" :value="designId">当前草稿</option>
+              <option v-for="item in designList" :key="item.id" :value="item.id">{{ item.name }} · {{ item.projectId }}</option>
+            </select></label>
+            <label>当前方案名称<input v-model.trim="design.name" maxlength="100" /></label>
+          </div>
+          <form class="fields" @submit.prevent="map">
+            <label>经度<input v-model.number="site.center[0]" type="number" step="any" required /></label>
+            <label>纬度<input v-model.number="site.center[1]" type="number" step="any" required /></label>
+            <label>设计范围边长（m）<input v-model.number="site.span" type="number" min="20" :max="maxSpan" required /></label>
+            <button type="submit" class="btn btn--ghost">定位并加载</button>
+          </form>
+        </section>
+        <section>
+          <h3>导入底图</h3>
+          <label v-if="workspace === 'survey'"><input v-model="sourcePanel" type="checkbox" /> 多源要素提取与配准</label>
+          <template v-if="sourcePanel">
+            <label>显示影像／要素来源<select v-model="featureSource"><option value="">项目卫星底图</option>
+              <option v-for="source in visibleSources" :key="source.id" :value="source.id">{{ source.name }}</option></select></label>
+            <p v-if="raster?.reference">{{ raster.reference }}</p>
+            <p v-if="raster?.residuals">已归档检查误差（m）：{{ raster.residuals.map((value) => value.toFixed(3)).join(' / ') }}</p>
+            <label v-if="workspace === 'survey'">待导入影像类型<select v-model="imageKind"><option value="satellite">卫星影像</option><option value="aerial">航拍正射影像</option></select></label>
+            <label>正射影像<input type="file" accept=".tif,.tiff,.jpg,.jpeg,.png" :disabled="busy" @change="readRaster" /></label>
+            <label v-if="workspace === 'survey'">地面测绘<input type="file" accept=".geojson,.csv" :disabled="busy" @change="stageSurvey" /></label>
+            <template v-if="workspace === 'survey' && surveyFile">
+              <p>{{ surveyFile.name }}</p>
+              <label>测绘 EPSG<input v-model.number="surveyEpsg" type="number" min="1" placeholder="留空使用局部控制点" /></label>
+              <label v-if="!surveyEpsg">测绘控制点（前两对拟合，其余独立检查）<textarea v-model="surveyControls" placeholder="源 X, 源 Y, 东 m, 北 m" /></label>
+              <label>测点高程单位<select v-model.number="surveyElevationUnit"><option :value="1">米</option><option :value="0.001">毫米</option></select></label>
+              <label>测绘高程基准<input v-model.trim="surveyDatum" placeholder="未知时留空" /></label>
+              <button class="btn btn--primary" type="button" :disabled="busy" @click="applySurvey">提取测绘要素</button>
+            </template>
+            <label>检查点误差限值（m）<input v-model.number="tolerance" type="number" min="0.001" step="any" /></label>
+            <p v-if="quality.length">独立检查点误差（m）：{{ quality.map((value) => value.toFixed(3)).join(' / ') }}</p>
+            <button v-if="showCadImport" class="btn btn--ghost" type="button" @click="downloadTemplate">下载 DXF 图层模板</button>
+          </template>
+          <label v-if="showCadImport">CAD 图纸<input type="file" accept=".dxf" :disabled="busy" @change="readSource($event, 'dxf')" /></label>
+          <label v-if="!sourcePanel">拍摄图<input type="file" accept="image/png,image/jpeg" :disabled="busy" @change="readSource($event, 'photo')" /></label>
+          <template v-if="pending && importKind">
+            <p>{{ pending.name }}</p>
+            <template v-if="importKind === 'photo'">
+              <img :src="pending.data" alt="待配准拍摄图" class="photo-source" @click="pickPhotoControl" />
+              <p>{{ photoControl ? '在平面图上点击对应位置。' : '可点击照片取点，再到平面图选对应位置。' }}</p>
+            </template>
+            <template v-else>
+              <div class="fields">
+                <label>CAD 图层<select v-model="layer"><option v-for="item in layers" :key="item">{{ item }}</option></select></label>
+                <label v-if="!sourcePanel">用途<select v-model="layerRole"><option value="roof">屋面轮廓</option><option value="hole">禁布区</option></select></label>
+                <label>图纸单位<select v-model.number="units"><option :value="1">米</option><option :value="0.001">毫米</option></select></label>
+                <label>高程加值（m，留空待确认）<input v-model.number="zOffset" type="number" step="any" /></label>
+                <label>平面坐标系 EPSG<input v-model.number="cadEpsg" type="number" min="1" placeholder="留空使用局部控制点" /></label>
+                <button class="btn btn--ghost" type="button" :disabled="busy" @click="applyCadCrs">应用坐标系</button>
+              </div>
+              <template v-if="sourcePanel">
+                <label v-for="name in layers" :key="name">{{ name }}<select v-model="cadMapping[name]"><option value="">待复核</option>
+                  <option value="ignore">忽略</option><option v-for="(label, key) in categories" :key="key" :value="key">{{ label }}</option></select></label>
+              </template>
+            </template>
+            <label v-if="importKind === 'photo' || !appliedEpsg">控制点，每行「源 X, 源 Y, 东 m, 北 m」<textarea v-model="controlText" rows="4"
+              :placeholder="sourcePanel ? (importKind === 'photo' ? '前三对拟合，其余独立检查' : '前两对拟合，其余独立检查') : (importKind === 'photo' ? '源坐标为像素，输入 2 或 4 对' : '输入 2–3 对，项目局部坐标可留空')" /></label>
+            <div class="actions">
+              <template v-if="importKind === 'dxf'">
+                <button class="btn btn--ghost" type="button" @click="previewCad">预览图层</button>
+                <button v-if="sourcePanel" class="btn btn--primary" type="button" @click="applyCadFeatures">提取图层要素</button>
+                <button v-else class="btn btn--primary" type="button" @click="importCad">应用图层</button>
+              </template>
+              <button v-else class="btn btn--primary" type="button" @click="importPhoto">配准照片</button>
+              <button class="btn btn--ghost" type="button" @click="pending = undefined; photoControl = undefined; cad = []; cadOverlay = []; importKind = ''">关闭导入</button>
+            </div>
+          </template>
+        </section>
+        <section v-if="sourcePanel">
+          <h3>复核与发布</h3>
+          <label>要素<select v-model="selectedFeature" aria-label="要素"><option value="">请选择</option>
+            <option v-for="(item, index) in design.features" :key="item.id" :value="item.id">
+              {{ index + 1 }} · {{ item.category ? categories[item.category] : '待分类' }} · {{ item.reviewed ? '已复核' : item.issue || '待复核' }}
+            </option></select></label>
+          <template v-if="feature">
+            <p v-if="feature.attributes?.roofStyle"><strong>{{ feature.attributes.name }} · {{ feature.attributes.roofStyle }}</strong><br />{{ feature.attributes.roofEvidence }}</p>
+            <label>类别<select v-model="feature.category" @change="feature.reviewed = false"><option value="">待分类</option>
+              <option v-for="(label, key) in categories" :key="key" :value="key">{{ label }}</option></select></label>
+            <div class="actions">
+              <button class="btn btn--ghost" type="button" @click="confirmFeature">确认要素</button>
+              <button class="btn btn--ghost" type="button" @click="design.features = design.features.filter(({ id }) => id !== selectedFeature); selectedFeature = ''">移除草稿要素</button>
+            </div>
+          </template>
+          <div class="actions">
+            <button class="btn btn--primary" type="button" :disabled="busy || !loaded" @click="publishFeatures">发布已复核要素</button>
+            <button v-if="design.publishedFeatures" class="btn btn--ghost" type="button"
+              @click="downloadSource('site-features.geojson', JSON.stringify(design.publishedFeatures, null, 2), 'application/geo+json')">导出第 {{ design.publishedFeatures.version }} 版</button>
+          </div>
+        </section>
+        <section>
+          <h3>屋面确认</h3>
+          <button v-if="legacyZones.some(({kind}) => kind === 'roof')" type="button" class="btn btn--ghost" @click="importLegacy">复制项目已有屋面</button>
+          <p v-for="conflict in roofConflicts" :key="conflict" class="design-error">{{ conflict }}</p>
+          <label>屋面<select v-model="selected"><option value="">请选择</option><option v-for="roof in design.roofs" :key="roof.id" :value="roof.id">{{ roof.name }}{{ roof.plane ? '' : ' · 待定高' }}</option></select></label>
+          <template v-if="active">
+            <label>名称<input v-model.trim="active.name" /></label>
+            <p>{{ active.source }} · {{ (area(active.ring) - active.holes.reduce((sum, ring) => sum + area(ring), 0)).toFixed(1) }} m² · {{ active.heightSource === 'drawing' ? '图纸标高' : active.heightSource === 'manual' ? '人工确认' : '待定高' }}</p>
+            <form :key="active.id" class="fields" @submit.prevent="commitPlane">
+              <label>首顶点标高（m）<input name="height" type="number" step="any" :value="active.plane?.[0]" required /></label>
+              <label>坡度（°）<input name="slope" type="number" min="0" max="70" step="any" :value="active.plane ? Math.atan(Math.hypot(active.plane[1], active.plane[2])) * 180 / Math.PI : 0" required /></label>
+              <label>下坡方位（°）<input name="azimuth" type="number" min="0" max="360" step="any" :value="active.plane ? (Math.atan2(-active.plane[1], -active.plane[2]) * 180 / Math.PI + 360) % 360 : 180" required /></label>
+              <button type="submit" class="btn btn--primary">确认屋面</button>
+            </form>
+            <button type="button" class="btn btn--ghost" @click="splitting = !splitting; splitVertex = undefined; mode = 'select'">{{ splitting ? '取消屋脊分片' : '沿屋脊拆分' }}</button>
+            <p v-if="splitting">在屋面边界依次点击两个屋脊端点，拆分后分别确认坡度与标高。</p>
+            <button type="button" class="btn btn--ghost" @click="invalidate(active.id); design.roofs = design.roofs.filter(({id}) => id !== selected); selected = ''">删除屋面</button>
+          </template>
+        </section>
         </template>
       </aside>
       </Teleport>
@@ -1548,6 +1403,19 @@ onBeforeUnmount(() => { disposed = true; model?.dispose() })
 </template>
 
 <style scoped>
+.cad-layers { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
+.cad-layers th, .cad-layers td { padding: 6px 4px; border-bottom: 1px solid #344b5b; }
+.cad-layers th[scope="row"] { font-weight: 500; }
+.cad-layers code { display: block; color: #aac2d2; font-size: 10px; }
+.cad-layers :is(th, td):last-child { text-align: right; }
+.cad-filename { overflow-wrap: anywhere; }
+.cad-object { fill: none; stroke: #7dd3fc; }
+.cad-object > :is(polyline, polygon, circle) { stroke-width: 1.3px; vector-effect: non-scaling-stroke; }
+.cad-object--TERRAIN_POINT { fill: #7dd3fc; }
+.cad-object--CONTOUR { opacity: .65; }
+.cad-object--SPLIT_LINE { stroke-dasharray: 4 3; }
+.cad-object--MODULE, .cad-object--OBSTACLE { fill: #7dd3fc30; }
+.dem-footprint { fill: #38bdf826; stroke: #38bdf8; stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }
 .site-feature { fill: #38bdf84d; stroke: #38bdf8; stroke-width: 0.35; }
 .site-feature.obstacle { fill: #fb923c59; stroke: #fb923c; }
 .site-feature.parking { fill: #34d39955; stroke: #34d399; }
@@ -1598,7 +1466,7 @@ input, select, textarea { border: 1px solid #526873; background: #0a171f; color:
 .roof.active { stroke: #f7ba5e; }
 .roof.unconfirmed { stroke-dasharray: 4 3; }
 .plan-shape { vector-effect: non-scaling-stroke; stroke-width: 1; pointer-events: none; }
-.plan-shape--building { fill: #162831b3; stroke: #d9ebf3; stroke-width: 1.5; }
+.plan-shape--building { fill: none; stroke: #d9ebf3; stroke-width: 1.5; }
 .plan-shape--pv { fill: #245f96; stroke: #95caff; }
 .plan-shape--storage { fill: #d2bd88; stroke: #fff1c7; }
 .plan-shape--charger { fill: #46997c; stroke: #b6fce1; }
@@ -1606,7 +1474,7 @@ input, select, textarea { border: 1px solid #526873; background: #0a171f; color:
 .plan-shape--roof-obstacle { fill: #864425; stroke: #ffd29c; stroke-width: 1.5; stroke-dasharray: 4 2; }
 .carport-site { fill: #2867af55; stroke: #7da6d7; }
 .carport-active .carport-site { stroke: #f7ba5e; }
-.carport-canopy { fill: #2867af55; stroke: #8abfff; stroke-dasharray: 3 2; }
+.carport-canopy { fill: none; stroke: #8abfff; stroke-dasharray: 3 2; }
 .carport-bay { fill: #6f9acd20; stroke: #d5e9fb; }
 .carport-edge { stroke: #ffd183; stroke-width: 3; pointer-events: none; }
 .carport-charger { fill: #79eeb9; stroke: #103f35; }

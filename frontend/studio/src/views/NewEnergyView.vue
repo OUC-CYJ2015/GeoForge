@@ -15,6 +15,9 @@ import DrawingRecognitionDialog from '@/components/newenergy/DrawingRecognitionD
 import SceneTreePanel from '@/components/newenergy/SceneTreePanel.vue'
 import HeadingCompass from '@/components/newenergy/HeadingCompass.vue'
 import SiteDesignDialog from '@/components/newenergy/SiteDesignDialog.vue'
+import PvShadowPanel from '@/components/newenergy/PvShadowPanel.vue'
+import { shadowCandidates } from '@/lib/newenergy/shadowCandidates'
+import type { Object3D } from 'three'
 import { computeMetrics, ZONE_KIND_META } from '@/lib/newenergy/engine'
 import { SERVICE_AREA_DWG, SERVICE_AREA_EXTENT, SERVICE_AREA_ID, SERVICE_AREA_IMAGERY, SERVICE_AREA_IMAGERY_DETAIL, SERVICE_AREA_LAYERS } from '@/lib/newenergy/serviceArea'
 import { buildParkBuildings, type ParkBuilding } from '@/lib/newenergy/park'
@@ -49,7 +52,14 @@ function updatePublished(value: PublishedFeatures | null) {
   published.value = value
   publishedLayer?.setData(value)
 }
-const planWorkspace = ref<'survey' | 'design'>('survey')
+const sourceTools = [
+  { id: 'satellite', label: '卫星地图', icon: 'M4 4h16v16H4z M4 14l5-5 5 5 3-3 3 3' },
+  { id: 'aerial', label: '实景地图', icon: 'M3 7h4l2-2h6l2 2h4v12H3z M15 13a3 3 0 1 0-6 0 3 3 0 0 0 6 0z' },
+  { id: 'cad', label: 'CAD图纸导入', icon: 'M5 3h9l5 5v13H5z M14 3v5h5 M8 17l3-5 4 5z' },
+] as const
+type SourceTool = typeof sourceTools[number]['id']
+type PlanWorkspace = 'survey' | Exclude<SourceTool, 'satellite'>
+const planWorkspace = ref<PlanWorkspace>('survey')
 const planRequest = ref(0)
 const planBounds = shallowRef<Extent>()
 const roofPanels = computed(() => facilities.value.filter((item) => item.kind === 'pv' && item.zoneId === 'A-BUILDING'))
@@ -76,7 +86,14 @@ const schemes = computed(() => {
   const coveredArea = usable.filter(zone=>!detailedZones.value.has(zone.id)).reduce((sum,z)=>sum+z.areaM2,0) +
     detailed.value.reduce((sum,b)=>sum+Math.abs(polygonArea(b.footprint)),0)
   const updated = r.schemes.map(item => {
-    const facilities = item.facilities.filter(f => f.kind !== 'pv' || !detailedZones.value.has(f.zoneId)).concat(roofAssets)
+    const facilities = item.shadowRoofLayout
+      ? item.facilities.filter(f => f.kind !== 'pv' || !detailedZones.value.has(f.zoneId)).concat(
+        detailed.value.flatMap(building => {
+          const panels = item.facilities.filter(f => f.kind === 'pv' && f.zoneId === building.zoneId)
+          return coordinates ? validateRoofPanels({ ...building, panels }, coordinates, item.constraints.roofSetbackM ?? 2) : panels
+        }),
+      )
+      : item.facilities.filter(f => f.kind !== 'pv' || !detailedZones.value.has(f.zoneId)).concat(roofAssets)
     const metrics = computeMetrics(facilities.filter(f => !f.rooftop?.needsAdjustment),usable,item.constraints,item.objectives,
       coveredArea)
     return { ...item, facilities, metrics, recommended: false }
@@ -88,6 +105,11 @@ const schemes = computed(() => {
 })
 const scheme = computed(() => schemes.value.find(item => item.id === record.value?.activeSchemeId) ?? schemes.value[0])
 const facilities = computed(() => scheme.value?.facilities ?? [])
+const shadowOpen = ref(false)
+const shadowPreview = shallowRef<EnergyFacility[]>()
+const renderedFacilities = computed(() => shadowPreview.value ?? facilities.value)
+const shadowTerrainRevision = shallowRef<Object3D | null>(null)
+const shadowRevision = computed(() => [buildings.value, zones.value, shadowTerrainRevision.value, scheme.value?.id])
 const validFacilities = computed(() => facilities.value.filter(f=>!f.rooftop?.needsAdjustment))
 const metrics = computed(() => scheme.value?.metrics ?? null)
 const yieldFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 })
@@ -166,11 +188,10 @@ function closeDesignPanel() {
   designPanelOpen.value = false
   designPanelToggle.value?.focus()
 }
-type LeftTabKey = 'scene' | 'environment' | 'data' | 'zones' | 'design'
+type LeftTabKey = 'scene' | 'data' | 'zones' | 'design'
 const leftTab = ref<LeftTabKey>('scene')
 const leftTabs = computed<Array<{ key: LeftTabKey; label: string; meta: string }>>(() => [
   { key: 'scene', label: '场景', meta: '' },
-  { key: 'environment', label: '环境', meta: '' },
   { key: 'data', label: '数据', meta: String(record.value?.datasets.length ?? 0) },
   { key: 'zones', label: '区域', meta: `${enabledZones.value.length}/${zones.value.length}` },
   { key: 'design', label: '参数', meta: '' },
@@ -457,7 +478,10 @@ onMounted(() => {
       grid: 288,
       callbacks: {
         onHeading: degrees => { cameraHeading.value = degrees },
-        onStats: (value) => (stats.value = value),
+        onStats: (value) => {
+          stats.value = value
+          shadowTerrainRevision.value = sceneRef.value?.shadowTerrain ?? null
+        },
         onPlanViewport: bounds => { planBounds.value = bounds },
         onPick: (value) => (pick.value = value),
         onSun: (value) => {
@@ -471,9 +495,10 @@ onMounted(() => {
       },
     })
     sceneRef.value = scene
+    shadowTerrainRevision.value = scene.shadowTerrain
     publishedLayer = new PublishedSiteLayer(scene)
     publishedLayer.setData(published.value)
-    scene.overlayRoot.visible = sceneMode.value === '3d' && showConcept.value
+    scene.overlayRoot.visible = sceneMode.value === '2d' || showConcept.value
     if (isServiceArea.value) serviceAreaLayer = new ServiceAreaLayer(scene)
     scene.setDate(day.value, time.value)
     scene.setContours(contoursOn.value)
@@ -495,6 +520,7 @@ onMounted(() => {
     layerRef.value = layer
     layer.setRoofTops(park.roofTops)
     layer.setData(sceneZones.value, facilities.value)
+    layer.setPlanView(sceneMode.value === '2d')
     layer.setVisibility(visible.value)
 
     scene.setCloudCoverage(cloud.value)
@@ -543,7 +569,7 @@ onBeforeUnmount(() => {
   }
 })
 
-watch([buildings, sceneZones, facilities], ([list, sceneZones, facilities], [previous]) => {
+watch([buildings, sceneZones, renderedFacilities], ([list, sceneZones, facilities], [previous]) => {
   const park = parkLayerRef.value
   if (park && list !== previous) {
     park.setBuildings(list)
@@ -551,6 +577,28 @@ watch([buildings, sceneZones, facilities], ([list, sceneZones, facilities], [pre
   }
   layerRef.value?.setData(sceneZones, facilities)
 })
+
+function analysisObstacles() {
+  return [parkLayerRef.value?.buildingGroup, serviceAreaLayer?.root, ...(layerRef.value?.shadowObstacles ?? [])]
+    .filter((item): item is NonNullable<typeof item> => !!item)
+}
+
+function analysisCandidates() {
+  const coordinates = panelCoordinates()
+  return coordinates && scheme.value ? shadowCandidates(scheme.value, zones.value, detailed.value, coordinates) : []
+}
+
+function saveAnalysisScheme(facilities: EnergyFacility[]) {
+  const source = scheme.value
+  if (!source) return
+  const usable = zones.value.filter(zone => zone.enabled && zone.suitable)
+  const area = usable.filter(zone => !detailedZones.value.has(zone.id)).reduce((sum, zone) => sum + zone.areaM2, 0) +
+    detailed.value.reduce((sum, building) => sum + Math.abs(polygonArea(building.footprint)), 0)
+  const metrics = computeMetrics(facilities.filter(item => !item.rooftop?.needsAdjustment),
+    usable, source.constraints, source.objectives, area)
+  if (ne.saveShadowScheme(id.value, source, facilities, metrics)) shadowPreview.value = undefined
+  else toast('优化方案保存失败')
+}
 
 watch(
   visible,
@@ -629,20 +677,23 @@ function setSceneMode(mode: '2d' | '3d') {
   }
   const scene = sceneRef.value
   scene?.setPlanView(mode === '2d')
-  if (scene) scene.overlayRoot.visible = mode === '3d' && showConcept.value
+  layerRef.value?.setPlanView(mode === '2d')
+  if (scene) scene.overlayRoot.visible = mode === '2d' || showConcept.value
 }
 
-function openPlanTools(workspace: 'survey' | 'design') {
+function openPlanTools(workspace: PlanWorkspace) {
   if (buildingDraft.value) return
   planWorkspace.value = workspace
   planRequest.value++
   setSceneMode('2d')
 }
 
-function openMicrogridDesign() {
-  setSceneMode('3d')
-  leftTab.value = 'design'
-  designPanelOpen.value = true
+function openSourceTool(tool: SourceTool) {
+  if (tool === 'satellite') {
+    void router.push({ name: 'setup', params: { id: id.value }, query: { imagery: '1' } })
+    return
+  }
+  openPlanTools(tool)
 }
 
 function focusZone(zoneId: string) {
@@ -701,7 +752,7 @@ function focusSite() {
 
 function toggleConcept() {
   showConcept.value = !showConcept.value
-  if (sceneRef.value && !buildingDraft.value) sceneRef.value.overlayRoot.visible = sceneMode.value === '3d' && showConcept.value
+  if (sceneRef.value && !buildingDraft.value) sceneRef.value.overlayRoot.visible = sceneMode.value === '2d' || showConcept.value
 }
 
 /* ============================================================
@@ -1095,18 +1146,134 @@ function pct(value: number, digits = 0) {
             <button class="ne-tool" type="button" aria-label="删除当前方案" title="删除当前方案" :disabled="!scheme" @click="scheme && deleteScheme(scheme)">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5" /></svg>
             </button>
-            <button class="ne-kpi ne-kpi--accent" type="button" aria-haspopup="dialog" @click="comparison?.showModal()">
-              <span class="ne-kpi__label">方案管理</span>
-              <strong class="ne-kpi__value mono">{{ metrics?.score.toFixed(1) ?? '—' }}</strong>
+            <button class="ne-tool" type="button" aria-label="方案管理" title="方案管理" aria-haspopup="dialog" @click="comparison?.showModal()">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5z M8 8h8M8 12h8M8 16h5" /></svg>
             </button>
           </div>
         </div>
 
         <HeadingCompass class="ne-heading-compass" :heading="sceneMode === '2d' ? 0 : cameraHeading"
-          :interactive="sceneMode === '3d' && !webglError" @turn="(heading, animate) => sceneRef?.setHeading(heading, animate)" />
-        <div class="ne-view-controls" aria-label="场景方向与视图">
-          <button class="btn btn--ghost btn--sm" :aria-pressed="sceneMode === '2d'" type="button" @click="setSceneMode('2d')">2D</button>
-          <button class="btn btn--ghost btn--sm" :aria-pressed="sceneMode === '3d'" type="button" :disabled="!!buildingDraft" @click="setSceneMode('3d')">3D</button>
+          :interactive="sceneMode === '3d' && !!sceneRef && !webglError" @turn="(heading, animate) => sceneRef?.setHeading(heading, animate)" />
+        <div class="ne-view-controls">
+          <nav v-if="!webglError" class="ne-view-tools" aria-label="场景浏览工具">
+            <button class="ne-tool" type="button" @click="focusSite" aria-label="总图" title="总图"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5 M9 9h6v6H9z" /></svg></button>
+            <button class="ne-tool" type="button" :aria-pressed="panTool"
+              :class="{ 'is-on': panTool }"
+              @click="togglePanTool" aria-label="平移" title="平移"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18m-12-6 3-3 3 3m-6 12 3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3" /></svg></button>
+            <button class="ne-tool" type="button" aria-label="放大" title="放大" @click="sceneRef?.zoomBy(1.25)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14" /></svg>
+            </button>
+            <button class="ne-tool" type="button" aria-label="缩小" title="缩小" @click="sceneRef?.zoomBy(0.8)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /></svg>
+            </button>
+            <details class="ne-view-tools__details">
+              <summary class="ne-tool" aria-label="图层" title="图层"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5z M3 12l9 5 9-5M3 16l9 5 9-5" /></svg></summary>
+              <div class="ne-view-tools__popover">
+                <div class="ne-toolbar__group ne-toolbar__group--layers">
+                  <button class="ne-tool" :class="{ 'is-on': imageryOn }" type="button" @click="toggleImagery">卫星</button>
+                  <button v-if="isServiceArea" :disabled="sceneMode !== '3d'" class="ne-tool" :class="{ 'is-on': showConcept }" type="button" :aria-pressed="showConcept" @click="toggleConcept">建筑与设施</button>
+                  <button class="ne-tool" :class="{ 'is-on': showBuildings }" type="button" @click="onTreeToggle('buildings')">建筑</button>
+                  <button class="ne-tool" :disabled="sceneMode !== '3d'" :class="{ 'is-on': visible.zones }" type="button" @click="visible.zones = !visible.zones">区域</button>
+                  <button class="ne-tool" :class="{ 'is-on': visible.pv }" type="button" @click="visible.pv = !visible.pv">光伏</button>
+                  <button class="ne-tool" :class="{ 'is-on': visible.storage }" type="button" @click="visible.storage = !visible.storage">储能</button>
+                  <button class="ne-tool" :class="{ 'is-on': visible.charger }" type="button" @click="visible.charger = !visible.charger">充电桩</button>
+                  <button class="ne-tool" :disabled="sceneMode !== '3d'" :class="{ 'is-on': visible.shadows }" type="button" @click="visible.shadows = !visible.shadows; layerRef?.updateShadows()">阴影</button>
+                </div>
+              </div>
+            </details>
+            <details v-if="sceneMode === '3d'" class="ne-view-tools__details">
+              <summary class="ne-tool" aria-label="视角" title="视角"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" /></svg></summary>
+              <div class="ne-view-tools__popover">
+                <div class="ne-toolbar__group" role="group" aria-label="视角预设">
+                  <button class="ne-tool" :aria-pressed="viewPreset === 'overview'" :class="{ 'is-on': viewPreset === 'overview' }" type="button" @click="setView('overview')">全景</button>
+                  <button class="ne-tool" :aria-pressed="viewPreset === 'drone'" :class="{ 'is-on': viewPreset === 'drone' }" type="button" @click="setView('drone')">无人机</button>
+                  <button class="ne-tool" :aria-pressed="viewPreset === 'top'" :class="{ 'is-on': viewPreset === 'top' }" type="button" @click="setView('top')">俯视</button>
+                </div>
+              </div>
+            </details>
+            <details v-if="sceneMode === '3d'" class="ne-view-tools__details">
+              <summary class="ne-tool" aria-label="环境" title="环境"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z" /></svg></summary>
+              <div class="ne-view-tools__popover ne-view-tools__popover--environment">
+                <section class="ne-section" aria-label="环境设置">
+                  <div class="ne-section__head">
+                    <span class="mono">环境设置</span>
+                    <span class="ne-section__meta mono">光照与大气</span>
+                  </div>
+                  <label class="ne-ctrl">
+                    <span class="ne-ctrl__head">
+                      <span>日期</span>
+                      <span class="mono">{{ dayLabel }}</span>
+                    </span>
+                    <input class="range" aria-label="日期" type="range" min="1" max="365" step="1" :value="day" @input="day = Number(($event.target as HTMLInputElement).value); onSunInput()" />
+                  </label>
+                  <label class="ne-ctrl">
+                    <span class="ne-ctrl__head">
+                      <span>时间</span>
+                      <span class="mono">{{ timeLabel }}</span>
+                    </span>
+                    <input class="range" aria-label="时间" type="range" min="4" max="21" step="0.1" :value="time" @input="time = Number(($event.target as HTMLInputElement).value); onSunInput()" />
+                  </label>
+                  <div class="ne-ctrl">
+                    <div class="ne-ctrl__head">
+                      <span>云量</span>
+                      <span class="mono">{{ Math.round(cloud * 100) }}%</span>
+                    </div>
+                    <input
+                      class="range"
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.02"
+                      :value="cloud"
+                      @input="cloud = Number(($event.target as HTMLInputElement).value); onCloudInput()"
+                    />
+                  </div>
+                  <div class="ne-ctrl">
+                    <div class="ne-ctrl__head">
+                      <span>地形高程夸张</span>
+                      <span class="mono">{{ exaggeration.toFixed(2) }}×</span>
+                    </div>
+                    <input
+                      class="range"
+                      type="range"
+                      min="1"
+                      max="1.8"
+                      step="0.02"
+                      :value="exaggeration"
+                      @input="exaggeration = Number(($event.target as HTMLInputElement).value); onExaggerationInput()"
+                    />
+                  </div>
+                  <div class="ne-grid2 ne-grid2--env">
+                    <div class="ne-field ne-field--switch">
+                      <span class="mono">大气雾</span>
+                      <button class="switch" :class="{ 'is-on': hazeOn }" type="button" @click="toggleHaze" />
+                    </div>
+                    <div class="ne-field ne-field--switch">
+                      <span class="mono">自动旋转</span>
+                      <button class="switch" :class="{ 'is-on': autoRotate }" type="button" @click="toggleAutoRotate" />
+                    </div>
+                    <label class="ne-field">
+                      <span class="mono">天空质量</span>
+                      <select class="input" :value="skyQuality" @change="onSkyQualityChange">
+                        <option value="low">低</option>
+                        <option value="medium">中</option>
+                        <option value="high">高</option>
+                      </select>
+                    </label>
+                    <label class="ne-field">
+                      <span class="mono">太阳高度</span>
+                      <span class="ne-env-value mono">{{ sun.elevation.toFixed(1) }}°</span>
+                    </label>
+                  </div>
+                  <p class="ne-hint mono">卫星底图、园区建筑、候选区域与光储充设施的图层显隐，可在「场景」页签的场景树中调整</p>
+                </section>
+              </div>
+            </details>
+          </nav>
+          <div class="ne-view-mode" role="group" aria-label="2D 与 3D 视图">
+            <button class="btn btn--ghost btn--sm" :aria-pressed="sceneMode === '2d'" type="button" @click="setSceneMode('2d')">2D</button>
+            <button class="btn btn--ghost btn--sm" :aria-pressed="sceneMode === '3d'" type="button" :disabled="!!buildingDraft" @click="setSceneMode('3d')">3D</button>
+          </div>
         </div>
         </div>
         <nav class="ne-rail" aria-label="场景工具栏">
@@ -1115,59 +1282,26 @@ function pct(value: number, digits = 0) {
             ref="designPanelToggle" :aria-expanded="designPanelOpen" aria-controls="ne-design-panel" @click="designPanelOpen = !designPanelOpen" aria-label="设计面板" title="设计面板"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3z M9 4v16" /></svg></button>
           <button v-if="!isNanjingSite && !isServiceArea" class="ne-tool" type="button" @click="openNanjingSite" aria-label="切换南京示范站" title="切换南京示范站"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h17m-4-4 4 4-4 4 M21 16H4m4-4-4 4 4 4" /></svg></button>
           <button v-if="!isServiceArea" class="ne-tool" type="button" @click="recognitionOpen = true" aria-label="图纸识别" title="图纸识别"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h12l4 4v14H4z M8 11h8m-8 5h5" /></svg></button>
-          <button class="ne-tool" type="button" :disabled="!!buildingDraft || !!webglError"
-            :aria-pressed="sceneMode === '2d' && planWorkspace === 'survey'"
-            @click="openPlanTools('survey')" aria-label="3D 场景搭建与屋面／场地识别" title="3D 场景搭建与屋面／场地识别"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4z M13 7l4 4" /></svg></button>
-          <button class="ne-tool" type="button" :disabled="!!buildingDraft || !!webglError"
-            :aria-pressed="sceneMode === '2d' && planWorkspace === 'design'"
-            @click="openPlanTools('design')" aria-label="3D 设计与组件／微电网布设" title="3D 设计与组件／微电网布设"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l9-5 9 5v8l-9 5-9-5z M3 8l9 5 9-5 M12 13v8" /></svg></button>
+          <button v-for="tool in sourceTools" :key="tool.id" class="ne-tool" type="button"
+            :disabled="!!buildingDraft || (tool.id !== 'satellite' && (!sceneRef || !!webglError))"
+            :aria-pressed="sceneMode === '2d' && planWorkspace === tool.id"
+            :aria-label="tool.label" :title="tool.label" @click="openSourceTool(tool.id)"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="tool.icon" /></svg></button>
           <button class="ne-tool" type="button" :disabled="!sceneRef || !!buildingDraft" @click="startBuilding()" aria-label="新建建筑" title="新建建筑"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V7h11v14M7 11h1m3 0h1m-5 4h1m3 0h1m7-8v6m-3-3h6" /></svg></button>
           <button class="ne-tool" type="button" :disabled="!sceneRef || (!!buildingDraft && !buildingDraft.footprint.length)" :aria-pressed="pickingComponentRoof || (!!buildingDraft && componentsOnly)" @click="openRoofComponents" aria-label="光伏组件" title="光伏组件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14l2 12H3z M4 11h16 M9 5l-1 12m7-12 1 12m-4 0v4" /></svg></button>
+          <button class="ne-tool" type="button" :disabled="!sceneRef || sceneMode !== '3d' || !!buildingDraft"
+            :aria-expanded="shadowOpen" aria-label="阴影分析" title="阴影分析" @click="shadowOpen = !shadowOpen; if (shadowOpen) visible.pv = true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M4 16h8l4-5H8zM18 3v2m4 2h-2m-5 2-1 1m3-4a2 2 0 1 1 3 2" /></svg>
+          </button>
           <button class="ne-tool" type="button" @click="exportScheme" aria-label="导出" title="导出"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5" /></svg></button>
         </div>
-          <div v-if="!webglError" class="ne-rail__group">
-            <button class="ne-tool" type="button" @click="focusSite" aria-label="总图" title="总图"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5 M9 9h6v6H9z" /></svg></button>
-            <button class="ne-tool" type="button" :aria-pressed="panTool"
-            :class="{ 'is-on': panTool }"
-            @click="togglePanTool" aria-label="平移" title="平移"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18m-12-6 3-3 3 3m-6 12 3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3" /></svg></button>
-            <button class="ne-tool" type="button" aria-label="放大" title="放大" @click="sceneRef?.zoomBy(1.25)">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14" /></svg>
-            </button>
-            <button class="ne-tool" type="button" aria-label="缩小" title="缩小" @click="sceneRef?.zoomBy(0.8)">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /></svg>
-            </button>
-            <details class="ne-rail__details">
-              <summary class="ne-tool" aria-label="图层" title="图层"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5z M3 12l9 5 9-5M3 16l9 5 9-5" /></svg></summary>
-              <div class="ne-rail__popover"><div class="ne-toolbar__group ne-toolbar__group--layers">
-          <button class="ne-tool" :class="{ 'is-on': imageryOn }" type="button" @click="toggleImagery">卫星</button>
-          <button v-if="isServiceArea" :disabled="sceneMode !== '3d'" class="ne-tool" :class="{ 'is-on': showConcept }" type="button" :aria-pressed="showConcept" @click="toggleConcept">建筑与设施</button>
-          <button class="ne-tool" :class="{ 'is-on': showBuildings }" type="button" @click="onTreeToggle('buildings')">建筑</button>
-          <button class="ne-tool" :disabled="sceneMode !== '3d'" :class="{ 'is-on': visible.zones }" type="button" @click="visible.zones = !visible.zones">区域</button>
-          <button class="ne-tool" :class="{ 'is-on': visible.pv }" type="button" @click="visible.pv = !visible.pv">光伏</button>
-          <button class="ne-tool" :class="{ 'is-on': visible.storage }" type="button" @click="visible.storage = !visible.storage">储能</button>
-          <button class="ne-tool" :class="{ 'is-on': visible.charger }" type="button" @click="visible.charger = !visible.charger">充电桩</button>
-          <button class="ne-tool" :disabled="sceneMode !== '3d'" :class="{ 'is-on': visible.shadows }" type="button" @click="visible.shadows = !visible.shadows; layerRef?.updateShadows()">阴影</button>
-        </div></div>
-            </details>
-            <details class="ne-rail__details">
-              <summary class="ne-tool" aria-label="视角与光照" title="视角与光照"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" /></svg></summary>
-              <div class="ne-rail__popover"><div class="ne-toolbar__group">
-
-
-            <button class="ne-tool" :disabled="sceneMode !== '3d'" :class="{ 'is-on': viewPreset === 'overview' }" type="button" @click="setView('overview')">全景</button>
-            <button class="ne-tool" :disabled="sceneMode !== '3d'" :class="{ 'is-on': viewPreset === 'drone' }" type="button" @click="setView('drone')">无人机</button>
-            <button class="ne-tool" :disabled="sceneMode !== '3d'" :class="{ 'is-on': viewPreset === 'top' }" type="button" @click="setView('top')">俯视</button>
-        </div><div class="ne-toolbar__sun">
-          <span class="mono">{{ dayLabel }} {{ timeLabel }}</span>
-          <input :disabled="sceneMode !== '3d'" class="range" aria-label="日期" type="range" min="1" max="365" step="1" :value="day" @input="day = Number(($event.target as HTMLInputElement).value); onSunInput()" />
-          <input :disabled="sceneMode !== '3d'" class="range" aria-label="时间" type="range" min="4" max="21" step="0.1" :value="time" @input="time = Number(($event.target as HTMLInputElement).value); onSunInput()" />
-        </div></div>
-            </details>
-          </div>
           <div id="ne-drawing-tools"></div>
 </nav>
 
         <div id="ne-plan-settings"></div>
+        <PvShadowPanel v-if="shadowOpen && sceneMode === '3d' && !buildingDraft && sceneRef && layerRef"
+          :scene="sceneRef" :layer="layerRef" :facilities="facilities" :obstacles="analysisObstacles"
+          :candidates="analysisCandidates" :revision="shadowRevision" :selected="selection?.type === 'pv' ? selection.id : undefined"
+          @close="shadowOpen = false" @preview="shadowPreview = $event" @save="saveAnalysisScheme" />
         <Transition name="ne-drawer">
       <aside v-show="designPanelOpen && sceneMode === '3d' && !webglError" id="ne-design-panel" class="ne-left" aria-label="设计面板" @keydown.esc.stop="closeDesignPanel">
         <div class="ne-drawer-heading">
@@ -1211,68 +1345,6 @@ function pct(value: number, digits = 0) {
           @focus-building="focusBuilding"
           @reload-imagery="loadSatellite(true)"
         />
-          </template>
-
-          <template v-else-if="leftTab === 'environment'">
-        <section class="ne-section">
-          <div class="ne-section__head">
-            <span class="mono">环境设置</span>
-            <span class="ne-section__meta mono">光照与大气</span>
-          </div>
-          <div class="ne-ctrl">
-            <div class="ne-ctrl__head">
-              <span>云量</span>
-              <span class="mono">{{ Math.round(cloud * 100) }}%</span>
-            </div>
-            <input
-              class="range"
-              type="range"
-              min="0"
-              max="1"
-              step="0.02"
-              :value="cloud"
-              @input="cloud = Number(($event.target as HTMLInputElement).value); onCloudInput()"
-            />
-          </div>
-          <div class="ne-ctrl">
-            <div class="ne-ctrl__head">
-              <span>地形高程夸张</span>
-              <span class="mono">{{ exaggeration.toFixed(2) }}×</span>
-            </div>
-            <input
-              class="range"
-              type="range"
-              min="1"
-              max="1.8"
-              step="0.02"
-              :value="exaggeration"
-              @input="exaggeration = Number(($event.target as HTMLInputElement).value); onExaggerationInput()"
-            />
-          </div>
-          <div class="ne-grid2 ne-grid2--env">
-            <div class="ne-field ne-field--switch">
-              <span class="mono">大气雾</span>
-              <button class="switch" :class="{ 'is-on': hazeOn }" type="button" @click="toggleHaze" />
-            </div>
-            <div class="ne-field ne-field--switch">
-              <span class="mono">自动旋转</span>
-              <button class="switch" :class="{ 'is-on': autoRotate }" type="button" @click="toggleAutoRotate" />
-            </div>
-            <label class="ne-field">
-              <span class="mono">天空质量</span>
-              <select class="input" :value="skyQuality" @change="onSkyQualityChange">
-                <option value="low">低</option>
-                <option value="medium">中</option>
-                <option value="high">高</option>
-              </select>
-            </label>
-            <label class="ne-field">
-              <span class="mono">太阳高度</span>
-              <span class="ne-env-value mono">{{ sun.elevation.toFixed(1) }}°</span>
-            </label>
-          </div>
-          <p class="ne-hint mono">卫星底图、园区建筑、候选区域与光储充设施的图层显隐，可在「场景」页签的场景树中调整</p>
-        </section>
           </template>
 
           <template v-else-if="leftTab === 'data'">
@@ -1525,7 +1597,7 @@ function pct(value: number, digits = 0) {
       <SiteDesignDialog :project="project" :legacy-zones="zones" :workspace="planWorkspace" :workspace-request="planRequest"
         :scene="sceneRef" :bounds="planBounds" :plan-shapes="planShapes" :pan-tool="panTool" :imagery-on="imageryOn" :plan="sceneMode === '2d'"
         :editing="sceneMode === '2d' && !buildingDraft && !webglError"
-        @published="updatePublished" @open-microgrid="openMicrogridDesign" />
+        @published="updatePublished" />
 
       <BuildingDetailEditor v-if="buildingDraft" class="ne-building-editor" ref="buildingEditor" :draft="buildingDraft"
         :panels="draftPanels" :message="draftMessage" :components-only="componentsOnly" :new-building="newBuilding" @save="saveBuilding" @close="closeBuilding"
@@ -1691,7 +1763,7 @@ function pct(value: number, digits = 0) {
 .ne__canvas.is-panning { cursor: grab; }
 .ne__canvas.is-panning:active { cursor: grabbing; }
 .ne-scene-ui { display: contents; }
-.ne-view-controls [aria-pressed='true'] { color: #ffc878; border-color: #a97935; }
+.ne-view-mode [aria-pressed='true'] { color: #ffc878; border-color: #a97935; }
 
 /* —— 顶部 —— */
 .ne-head {
@@ -1733,18 +1805,11 @@ function pct(value: number, digits = 0) {
   background: rgba(8, 12, 16, 0.6);
   backdrop-filter: blur(8px);
 }
-.ne-kpi--accent {
-  border-color: rgba(242, 163, 60, 0.45);
-  background: rgba(242, 163, 60, 0.08);
-}
 .ne-kpi__value {
   display: block;
   font-size: 14px;
   color: var(--text);
   line-height: 1.1;
-}
-.ne-kpi--accent .ne-kpi__value {
-  color: var(--accent);
 }
 .ne-kpi__label {
   font-family: var(--font-mono);
@@ -1753,7 +1818,12 @@ function pct(value: number, digits = 0) {
   color: var(--muted-2);
 }
 .ne-view-controls {
-  margin-left: 0;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ne-view-tools, .ne-view-mode {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1761,7 +1831,7 @@ function pct(value: number, digits = 0) {
   background: #101820e8;
   border-radius: 3px;
 }
-.ne-heading-compass { margin-left: auto; }
+.ne-heading-compass { position: absolute; top: calc(100% + 8px); right: 12px; }
 .ne-tool:disabled { opacity: .42; cursor: default; }
 .ne-yield {
   display: flex;
@@ -2064,6 +2134,7 @@ function pct(value: number, digits = 0) {
   accent-color: var(--accent);
 }
 .ne-ctrl {
+  display: block;
   margin-bottom: 9px;
 }
 .ne-ctrl__head {
@@ -2112,6 +2183,14 @@ function pct(value: number, digits = 0) {
   padding: 0;
   vertical-align: middle;
 }
+.ne-scheme-controls .ne-tool {
+  color: #edf5fa;
+  background: #101820;
+  border-color: var(--line);
+}
+.ne-scheme-controls .ne-tool:hover:not(:disabled) {
+  border-color: var(--accent);
+}
 .ne-scheme-controls .ne-tool svg, .ne-comparison__head .ne-tool svg {
   width: 16px;
   height: 16px;
@@ -2122,8 +2201,6 @@ function pct(value: number, digits = 0) {
   stroke-linejoin: round;
 }
 .ne-scheme-select { width: clamp(100px, 11vw, 170px); height: 30px; padding: 2px 6px; }
-button.ne-kpi { cursor: pointer; white-space: nowrap; }
-button.ne-kpi:hover { border-color: var(--accent); }
 .ne-comparison {
   width: min(1000px, calc(100% - 24px));
   max-height: 88dvh;
@@ -2176,8 +2253,8 @@ button.ne-kpi:hover { border-color: var(--accent); }
   background: #101820;
 }
 .ne-rail__group { display: grid; gap: 2px; }
-.ne-rail__group + .ne-rail__group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
-.ne-rail__group > .ne-tool, .ne-rail__details > summary {
+.ne-rail__group > .ne-tool,
+.ne-view-tools > .ne-tool, .ne-view-tools__details > summary {
   display: grid;
   place-items: center;
   box-sizing: border-box;
@@ -2186,23 +2263,31 @@ button.ne-kpi:hover { border-color: var(--accent); }
   padding: 0;
   color: #edf5fa;
 }
-.ne-rail svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.ne-rail svg, .ne-view-tools svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
 .ne-rail__group > .ne-tool[aria-expanded='true'], .ne-rail__group > .ne-tool[aria-pressed='true'] { color: var(--accent); background: #2c2720; }
-.ne-rail__details { position: relative; }
-.ne-rail__details > summary::-webkit-details-marker { display: none; }
-.ne-rail__popover {
+.ne-view-tools__details { position: relative; }
+.ne-view-tools__details > summary::-webkit-details-marker { display: none; }
+.ne-view-tools__popover {
   position: absolute;
-  left: calc(100% + 8px);
-  top: 0;
   z-index: 2;
   padding: 6px;
   border: 1px solid #364554;
   border-radius: 4px;
   background: #101820;
 }
-.ne-rail__popover .ne-toolbar__group { display: grid; grid-template-columns: repeat(2, max-content); }
-.ne-rail__popover .ne-tool { color: #edf5fa; }
-.ne-rail__popover .ne-tool.is-on { color: var(--accent); }
+.ne-view-tools__popover { right: 0; top: calc(100% + 6px); }
+.ne-view-tools__popover--environment {
+  width: min(300px, calc(100vw - 80px));
+  max-height: min(70dvh, 420px);
+  overflow-y: auto;
+  padding: 8px 12px;
+}
+.ne-view-tools__popover--environment > .ne-section { padding: 0; border: 0; }
+.ne-view-tools > .ne-tool[aria-pressed='true'], .ne-view-tools__details[open] > summary {
+  color: var(--accent);
+  background: #2c2720;
+}
+.ne-toolbar__group--layers { display: grid; grid-template-columns: repeat(2, max-content); }
 .ne-toolbar__group {
   display: flex;
   gap: 2px;
@@ -2229,22 +2314,6 @@ button.ne-kpi:hover { border-color: var(--accent); }
   color: var(--accent);
   border-color: rgba(242, 163, 60, 0.4);
   background: rgba(242, 163, 60, 0.1);
-}
-.ne-toolbar__sun {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 7px;
-  padding-left: 12px;
-  border-left: 1px solid var(--line);
-}
-.ne-toolbar__sun .mono {
-  font-size: 9px;
-  color: var(--muted-2);
-  white-space: nowrap;
-}
-.ne-toolbar__sun .range {
-  width: 92px;
 }
 
 /* —— 进度 —— */
@@ -2489,7 +2558,6 @@ button.ne-kpi:hover { border-color: var(--accent); }
 }
 
 @media (max-width: 1180px) {
-  .ne-toolbar__sun .range { width: 64px; }
   .ne-left__tab {
     padding: 7px 2px 8px;
     font-size: 10.5px;

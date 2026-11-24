@@ -449,6 +449,10 @@ export class TerrainScene {
   }
 
   /** 太阳方向（世界系单位向量，X 东 / Y 天顶 / Z 南） */
+  get shadowTerrain() {
+    return this.terrainMesh
+  }
+
   get sunDirection(): THREE.Vector3 {
     return this.sunClock.sunDirection
   }
@@ -599,6 +603,8 @@ export class TerrainScene {
     const span = on ? this.camera.position.distanceTo(target) * perspectiveFactor :
       (this.mapCamera.top - this.mapCamera.bottom) / this.mapCamera.zoom
     this.planView = on
+    this.sky.mesh.visible = !on
+    this.material.uniforms.uPlanView.value = on ? 1 : 0
     this.headingTurn = null
     this.flight = null
     this.controls.autoRotate = false
@@ -681,7 +687,7 @@ export class TerrainScene {
     u.uSkyFogGain.value = 0.28
 
     this.refreshShadow()
-    this.sky.update(this.elapsed * 1000, true)
+    if (!this.planView) this.sky.update(this.elapsed * 1000, true)
     this.callbacks.onSun?.({
       day: this.sunClock.dayOfYear,
       time: this.sunClock.timeOfDay,
@@ -1040,9 +1046,8 @@ export class TerrainScene {
       this.pick()
     }
 
-    this.sky.update(this.elapsed * 1000)
-    this.renderer.render(this.scene, this.activeCamera)
-    this.sky.composite()
+    if (!this.planView) this.sky.update(this.elapsed * 1000)
+    this.renderScene()
 
     this.frames++
     const now = performance.now()
@@ -1065,9 +1070,13 @@ export class TerrainScene {
     }
   }
 
-  capture(): string {
+  private renderScene() {
     this.renderer.render(this.scene, this.activeCamera)
-    this.sky.composite()
+    if (!this.planView) this.sky.composite()
+  }
+
+  capture(): string {
+    this.renderScene()
     return this.renderer.domElement.toDataURL('image/jpeg', 0.9)
   }
 

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <chrono>
 #include <cstdint>
@@ -70,14 +71,21 @@ std::string readFile(const fs::path& p) {
 }
 
 #ifdef GEOFORGE_DESIGN_GDAL
-void collectDesignGeometry(const OGRGeometry& geometry, const json& info, json& entities) {
+void collectDesignGeometry(const OGRGeometry& geometry, const json& info, json& entities, bool includePoints = false) {
     const auto type = wkbFlatten(geometry.getGeometryType());
+    if (entities.size() >= 20000) return;
     if (type == wkbPolygon) {
         const auto* polygon = geometry.toPolygon();
-        if (const auto* ring = polygon->getExteriorRing()) collectDesignGeometry(*ring, info, entities);
+        if (const auto* ring = polygon->getExteriorRing()) collectDesignGeometry(*ring, info, entities, includePoints);
         for (int i = 0; i < polygon->getNumInteriorRings(); ++i) {
-            collectDesignGeometry(*polygon->getInteriorRing(i), info, entities);
+            collectDesignGeometry(*polygon->getInteriorRing(i), info, entities, includePoints);
         }
+    } else if (type == wkbPoint && includePoints && !geometry.IsEmpty()) {
+        const auto* point = geometry.toPoint();
+        auto entity = info;
+        entity["points"] = json::array({{point->getX(), point->getY(), point->getZ()}});
+        entity["hasZ"] = point->Is3D() != 0;
+        entities.push_back(std::move(entity));
     } else if (type == wkbLineString || type == wkbLinearRing) {
         const auto* line = geometry.toLineString();
         if (line->getNumPoints() > 10000 || entities.size() >= 20000) return;
@@ -89,7 +97,7 @@ void collectDesignGeometry(const OGRGeometry& geometry, const json& info, json& 
         entity["hasZ"] = line->Is3D() != 0;
         entities.push_back(std::move(entity));
     } else if (OGR_GT_IsSubClassOf(type, wkbGeometryCollection)) {
-        for (const auto* part : *geometry.toGeometryCollection()) collectDesignGeometry(*part, info, entities);
+        for (const auto* part : *geometry.toGeometryCollection()) collectDesignGeometry(*part, info, entities, includePoints);
     }
 }
 #endif
@@ -357,6 +365,19 @@ void registerProjectRoutes(httplib::Server& svr, WorkspaceRegistry& registry) {
         if (req.body.empty() || req.body.size() > 8 * 1024 * 1024) {
             sendErr(res, 400, "BAD_RASTER", "GeoTIFF 文件必须在 8 MB 以内"); return;
         }
+        OGRSpatialReference sourceOverride;
+        const bool hasOverride = req.has_param("epsg");
+        const bool dem = req.get_param_value("kind") == "dem";
+        if (hasOverride) {
+            const auto code = req.get_param_value("epsg");
+            int epsg = 0;
+            const auto end = code.data() + code.size();
+            const auto parsed = std::from_chars(code.data(), end, epsg);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || epsg <= 0 ||
+                sourceOverride.importFromEPSG(epsg) != OGRERR_NONE) {
+                sendErr(res, 400, "BAD_RASTER", "无效的源坐标系 EPSG 编号"); return;
+            }
+        }
         std::lock_guard<std::mutex> guard(*designMutex);
         GDALAllRegister();
         const char* path = "/vsimem/geoforge-source.tif";
@@ -368,34 +389,51 @@ void registerProjectRoutes(httplib::Server& svr, WorkspaceRegistry& registry) {
         auto* source = GDALOpenEx(path, GDAL_OF_RASTER, allowed, nullptr, nullptr);
         double transform[6];
         OGRSpatialReference target;
+        char* sourceWkt = nullptr;
         char* targetWkt = nullptr;
+        if (hasOverride) sourceOverride.exportToWkt(&sourceWkt);
         target.importFromEPSG(4326);
         target.exportToWkt(&targetWkt);
-        auto* warped = source && targetWkt && GDALGetSpatialRef(source) && GDALGetGeoTransform(source, transform) == CE_None
-            ? GDALAutoCreateWarpedVRT(source, nullptr, targetWkt, GRA_Bilinear, 0, nullptr) : nullptr;
+        auto* warped = source && targetWkt && (hasOverride ? sourceWkt != nullptr : GDALGetSpatialRef(source) != nullptr)
+            && GDALGetGeoTransform(source, transform) == CE_None
+            ? GDALAutoCreateWarpedVRT(source, sourceWkt, targetWkt, GRA_Bilinear, 0, nullptr) : nullptr;
+        CPLFree(sourceWkt);
         CPLFree(targetWkt);
         bool success = false;
         if (warped && GDALGetGeoTransform(warped, transform) == CE_None) {
-            char arg0[] = "-of", arg1[] = "PNG", arg2[] = "-outsize", limit[] = "1200", automatic[] = "0";
-            const bool landscape = GDALGetRasterXSize(warped) >= GDALGetRasterYSize(warped);
-            char* args[] = {arg0, arg1, arg2, landscape ? limit : automatic, landscape ? automatic : limit, nullptr};
-            auto* options = GDALTranslateOptionsNew(args, nullptr);
-            auto* output = GDALTranslate(png, warped, options, nullptr);
-            GDALTranslateOptionsFree(options);
-            if (output) {
-                GDALClose(output);
-                vsi_l_offset size = 0;
-                auto* bytes = VSIGetMemFileBuffer(png, &size, FALSE);
-                if (bytes && size) {
-                    const auto bounds = json::array({transform[0], transform[3] + transform[5] * GDALGetRasterYSize(warped),
-                        transform[0] + transform[1] * GDALGetRasterXSize(warped), transform[3]});
-                    res.set_header("X-GeoForge-Bounds", bounds.dump());
-                    auto spatialRef = GDALGetSpatialRef(source);
+            const auto setRasterHeaders = [&] {
+                const auto bounds = json::array({transform[0], transform[3] + transform[5] * GDALGetRasterYSize(warped),
+                    transform[0] + transform[1] * GDALGetRasterXSize(warped), transform[3]});
+                res.set_header("X-GeoForge-Bounds", bounds.dump());
+                if (hasOverride) {
+                    res.set_header("X-GeoForge-Source-EPSG", req.get_param_value("epsg"));
+                } else {
+                    const auto spatialRef = GDALGetSpatialRef(source);
                     const auto* authority = OSRGetAuthorityName(spatialRef, nullptr);
                     const auto* code = OSRGetAuthorityCode(spatialRef, nullptr);
                     if (authority && code && std::string_view(authority) == "EPSG") res.set_header("X-GeoForge-Source-EPSG", code);
-                    res.set_content(reinterpret_cast<const char*>(bytes), static_cast<size_t>(size), "image/png");
-                    success = true;
+                }
+            };
+            if (dem) {
+                setRasterHeaders();
+                sendJson(res, 200, {{"kind", "dem"}});
+                success = true;
+            } else {
+                char arg0[] = "-of", arg1[] = "PNG", arg2[] = "-outsize", limit[] = "1200", automatic[] = "0";
+                const bool landscape = GDALGetRasterXSize(warped) >= GDALGetRasterYSize(warped);
+                char* args[] = {arg0, arg1, arg2, landscape ? limit : automatic, landscape ? automatic : limit, nullptr};
+                auto* options = GDALTranslateOptionsNew(args, nullptr);
+                auto* output = GDALTranslate(png, warped, options, nullptr);
+                GDALTranslateOptionsFree(options);
+                if (output) {
+                    GDALClose(output);
+                    vsi_l_offset size = 0;
+                    auto* bytes = VSIGetMemFileBuffer(png, &size, FALSE);
+                    if (bytes && size) {
+                        setRasterHeaders();
+                        res.set_content(reinterpret_cast<const char*>(bytes), static_cast<size_t>(size), "image/png");
+                        success = true;
+                    }
                 }
             }
         }
@@ -438,13 +476,26 @@ void registerProjectRoutes(httplib::Server& svr, WorkspaceRegistry& registry) {
         const char* allowed[] = {"DXF", nullptr};
         auto* dataset = static_cast<GDALDataset*>(GDALOpenEx(path, GDAL_OF_VECTOR, allowed, nullptr, nullptr));
         auto entities = json::array();
+        const bool strictLayers = req.get_param_value("layers") == "defined";
         if (dataset) {
             if (auto* layer = dataset->GetLayer(0)) {
                 for (auto&& feature : *layer) {
+                    const json info = {{"layer", feature->GetFieldAsString("Layer")},
+                        {"id", feature->GetFieldAsString("EntityHandle")}};
+                    const auto before = entities.size();
                     if (auto* geometry = feature->GetGeometryRef()) {
-                        if (transform && geometry->transform(transform.get()) != OGRERR_NONE) continue;
-                        collectDesignGeometry(*geometry, {{"layer", feature->GetFieldAsString("Layer")},
-                            {"id", feature->GetFieldAsString("EntityHandle")}}, entities);
+                        const auto* style = feature->GetStyleString();
+                        const bool label = strictLayers && (feature->GetFieldAsString("Text")[0] != '\0' ||
+                            (style && std::string_view(style).substr(0, 5) == "LABEL"));
+                        if (!label && (!transform || geometry->transform(transform.get()) == OGRERR_NONE)) {
+                            collectDesignGeometry(*geometry, info, entities, strictLayers);
+                        }
+                    }
+                    if (strictLayers && before == entities.size()) {
+                        auto unsupported = info;
+                        unsupported["points"] = json::array();
+                        unsupported["hasZ"] = false;
+                        entities.push_back(std::move(unsupported));
                     }
                     if (entities.size() >= 20000) break;
                 }
@@ -452,7 +503,10 @@ void registerProjectRoutes(httplib::Server& svr, WorkspaceRegistry& registry) {
             GDALClose(dataset);
         }
         VSIUnlink(path);
-        if (entities.empty()) { sendErr(res, 422, "EMPTY_DXF", "DXF 中没有可用的轮廓或面"); return; }
+        if (strictLayers && entities.size() >= 20000) {
+            sendErr(res, 422, "DXF_LIMIT", "DXF 实体达到解析上限，请拆分图纸"); return;
+        }
+        if (entities.empty()) { sendErr(res, 422, "EMPTY_DXF", "DXF 中没有可用的点、线或轮廓"); return; }
         sendJson(res, 200, {{"entities", std::move(entities)}});
 #else
         sendErr(res, 501, "DXF_UNAVAILABLE", "此服务构建未启用 GDAL");
